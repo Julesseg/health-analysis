@@ -36,7 +36,7 @@ struct LogVariableDefaultView: View {
             Section {
                 LabeledContent("Latest default") { latestDefaultLabel }
                 LabeledContent("Effective date") {
-                    Text(variable.latestDefaultDay.date(in: .gmt), format: format)
+                    Text(verbatim: variable.latestDefaultDay.date(in: .gmt).formatted(format))
                 }
             }
             Section {
@@ -70,6 +70,9 @@ struct LogVariableDefaultView: View {
     private var latestDefaultLabel: Text {
         if case .count(let count) = variable.latestDefaultValue {
             return Text(verbatim: session.formatCount(count))
+        }
+        if let time = variable.latestDefaultValue?.localTime {
+            return time.label(locale: locale)
         }
         return variable.kind.choices.first { $0.value == variable.latestDefaultValue }?.label ?? Text("No default")
     }
@@ -139,6 +142,15 @@ struct LogDefaultInput: View {
         if case .count = kind {
             TextField("Default value (optional)", text: $draft.countText)
                 .keyboardType(.numberPad)
+        } else if kind == .time {
+            LogTimePickerButton(
+                label: Text("Default value"),
+                value: draft.choice?.localTime,
+                emptyLabel: "No default",
+                clear: draft.choice == nil ? nil : { draft.choice = nil },
+                select: { draft.choice = .time($0) }
+            )
+            .accessibilityIdentifier("logVariableDefault")
         } else {
             Picker("Default value", selection: $draft.choice) {
                 Text("No default").tag(nil as LogValue?)
@@ -158,7 +170,11 @@ extension LogVariableSettingsError {
         case .missingName: "Enter a name."
         case .invalidOptions: "Enter at least two different option labels."
         case .invalidDefault:
-            if case .count = kind { "Enter a nonnegative whole number." } else { "Choose one of the listed options." }
+            switch kind {
+            case .count: "Enter a nonnegative whole number."
+            case .time: "Choose a time."
+            default: "Choose one of the listed options."
+            }
         case .defaultBeforeTracking: "Choose a date on or after the first day of tracking."
         case .earlierDefaultRequiresConfirmation: "Choose today or later, or turn on Apply to Earlier Dates."
         case .saveFailed: "Couldn’t save this tracking variable. Tap Save to retry."

@@ -2,7 +2,7 @@ import HealthAnalysisCore
 import SwiftUI
 
 enum NewLogVariable: CaseIterable, Identifiable {
-    case quantity, count, yesNo, rating, category
+    case quantity, count, yesNo, rating, category, time
 
     var id: Self { self }
 
@@ -13,6 +13,7 @@ enum NewLogVariable: CaseIterable, Identifiable {
         case .yesNo: "Add Yes/No"
         case .rating: "Add Rating"
         case .category: "Add Category"
+        case .time: "Add Time"
         }
     }
 
@@ -23,6 +24,7 @@ enum NewLogVariable: CaseIterable, Identifiable {
         case .yesNo: "New Yes/No Field"
         case .rating: "New Rating"
         case .category: "New Category"
+        case .time: "New Time"
         }
     }
 }
@@ -135,6 +137,7 @@ struct LogVariableSetupView: View {
         case .yesNo: .yesNo
         case .rating: .rating(options)
         case .category: .category(options)
+        case .time: .time
         case .quantity: preconditionFailure("Use QuantitySetupView for quantities")
         }
     }
@@ -161,7 +164,7 @@ struct LogChoice: Identifiable {
 extension LogVariable.Kind {
     var choices: [LogChoice] {
         switch self {
-        case .count:
+        case .count, .time:
             []
         case .yesNo:
             [LogChoice(value: .yesNo(true), label: Text("Yes")), LogChoice(value: .yesNo(false), label: Text("No"))]
@@ -177,6 +180,7 @@ extension LogVariable.Kind {
         case .yesNo: "Yes/No"
         case .rating: "Rating"
         case .category: "Category"
+        case .time: "Time"
         }
     }
 }

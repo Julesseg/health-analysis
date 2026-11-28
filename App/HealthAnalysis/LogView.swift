@@ -69,7 +69,7 @@ struct LogView: View {
                     }
                 } header: {
                     let format = Date.FormatStyle(date: .complete, locale: locale, calendar: calendar, timeZone: .gmt)
-                    Text(day.date(in: .gmt), format: format)
+                    Text(verbatim: day.date(in: .gmt).formatted(format))
                         .accessibilityIdentifier("selectedLogDate")
                 }
                 if hasFields {
@@ -115,6 +115,13 @@ struct LogView: View {
                 keyboard: .numberPad,
                 validationMessage: "Enter a nonnegative whole number.",
                 retry: retry
+            )
+        } else if field.variable.kind == .time {
+            LogTimeRow(
+                field: field,
+                retry: retry,
+                clear: { session.clearLogTime(field.id, on: day) },
+                select: { session.editTypedValue(field.id, on: day, value: .time($0)) }
             )
         } else {
             LogChoiceRow(field: field, retry: retry) { choice in
@@ -187,6 +194,32 @@ private struct LogNumberRow: View {
                 assumedDefault: assumedDefault.map(Text.init(verbatim:)),
                 savedValue: savedValue.map(Text.init(verbatim:)),
                 origin: origin, feedback: feedback, validationMessage: validationMessage, retry: retry
+            )
+        }
+    }
+}
+
+private struct LogTimeRow: View {
+    let field: TypedLogField
+    let retry: () -> Void
+    let clear: () -> Void
+    let select: (LocalTime) -> Void
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let savedTime = field.observation?.value.localTime
+        let assumedTime = field.assumedDefault?.localTime
+        let displayedTime = field.feedback == .saveFailed ? field.pendingValue?.localTime : savedTime ?? assumedTime
+        let canClear = displayedTime != nil && (field.observation?.origin == .recorded || field.pendingValue != nil)
+        VStack(alignment: .leading, spacing: 6) {
+            LogTimePickerButton(
+                label: field.variable.label, value: displayedTime, emptyLabel: "Set Time",
+                clear: canClear ? clear : nil, select: select
+            )
+            LogRowFeedback(
+                assumedDefault: assumedTime?.label(locale: locale), savedValue: savedTime?.label(locale: locale),
+                origin: field.observation?.origin, feedback: field.feedback,
+                validationMessage: "Choose a time.", retry: retry
             )
         }
     }

@@ -331,6 +331,66 @@ final class HealthAnalysisUITests: XCTestCase {
     }
 
     @MainActor
+    func testRecordingAndClearingABackdatedLocalTime() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_GB"]
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["TZ"] = "Pacific/Kiritimati"
+        app.launch()
+        app.tabBars.buttons["Log"].tap()
+
+        let earlier = app.buttons["logDay-1"]
+        let today = app.buttons["logDay-0"]
+        earlier.tap()
+        XCTAssertEqual(app.staticTexts["selectedLogDate"].label, earlier.label)
+        app.buttons["Log Categories"].tap()
+        startVariable("Add Time", named: "Last caffeine", in: app, captureAs: "New Time")
+        XCTAssertEqual(app.buttons["logVariableDefault"].value as? String, "No default")
+        app.navigationBars.buttons["Save"].tap()
+        XCTAssertTrue(app.navigationBars["Log Categories"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+
+        let time = app.buttons["Last caffeine"]
+        XCTAssertTrue(time.waitForExistence(timeout: 5))
+        XCTAssertEqual(time.value as? String, "Set Time")
+        time.tap()
+        let picker = app.navigationBars["Last caffeine"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        picker.buttons["Cancel"].tap()
+        XCTAssertEqual(time.value as? String, "Set Time")
+        XCTAssertEqual(earlier.value as? String, "No saved edits")
+
+        time.tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        let wheels = app.pickerWheels
+        XCTAssertEqual(wheels.count, 2)
+        wheels.element(boundBy: 0).adjust(toPickerWheelValue: "14")
+        wheels.element(boundBy: 1).adjust(toPickerWheelValue: "37")
+        picker.buttons["Done"].tap()
+        XCTAssertEqual(time.value as? String, "14:37")
+        XCTAssertEqual(earlier.value as? String, "Edits saved")
+        app.buttons["Confirm Day"].tap()
+        XCTAssertEqual(earlier.value as? String, "Day confirmed")
+        XCTAssertEqual(time.value as? String, "14:37")
+
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["Log"].tap()
+        XCTAssertTrue(today.isSelected)
+        XCTAssertEqual(time.value as? String, "Set Time")
+        earlier.tap()
+        XCTAssertTrue(earlier.isSelected)
+        XCTAssertEqual(app.staticTexts["selectedLogDate"].label, earlier.label)
+        XCTAssertEqual(earlier.value as? String, "Day confirmed")
+        XCTAssertEqual(time.value as? String, "14:37")
+        time.tap()
+        app.buttons["Clear Time"].tap()
+        XCTAssertEqual(time.value as? String, "Set Time")
+        XCTAssertEqual(earlier.value as? String, "Day confirmed")
+    }
+
+    @MainActor
     private func startVariable(_ type: String, named name: String, in app: XCUIApplication, captureAs title: String) {
         app.buttons["Add Variable"].tap()
         app.buttons[type].tap()

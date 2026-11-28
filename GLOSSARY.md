@@ -38,7 +38,7 @@ Confirmation of all displayed daily values together, including unchanged default
 A retained choice of inputs and output. It can be created manually or saved from Discover. Both refresh the same way over all eligible history.
 
 **Tracking variable**:
-A named quantity, count, yes/no value, rating, or category recorded over time. A tracking variable can be selected as an input or an output.
+A named quantity, count, yes/no value, rating, category, or local time of day recorded over time. A tracking variable can be selected as an input or an output.
 
 **Custom variable**:
 A named tracking variable the person adds to their daily log, directly or by importing recorded values. It has its own history even when Apple Health contains a measurement with the same name and unit.

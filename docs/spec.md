@@ -19,7 +19,7 @@ Use Apple Health and a personal daily log to explore associations on an iPhone 1
 
 ## Daily logging
 
-- Define custom quantities with units, counts, yes/no fields, ordered ratings, unordered categories and optional times of day. Preserve exact or approximate recalled times and the intended local day across travel and daylight-saving changes.
+- Define custom quantities with units, counts, yes/no fields, ordered ratings, unordered categories and optional times of day. Preserve exact local clock times and the intended local day across travel and daylight-saving changes.
 - Manage custom variables from the Log Categories sheet. Log shows a variable from its tracking start through its optional last logging day, inclusive. The sheet still lists archived variables. Confirm before removing a variable or setting an end date that deletes later entries.
 - Show each field’s saved value or applicable configured default. New defaults have effective dates. Applying a default to earlier dates requires an explicit choice and preserves existing entries. A prefilled value alone is missing for analysis.
 - Autosave each valid edit against its selected day. An explicitly recorded zero or no counts immediately. Confirm day records every displayed value, including unchanged defaults. Preserve the distinction between a typed entry and a confirmed default. A skipped day adds no observations.
@@ -41,7 +41,7 @@ Use Apple Health and a personal daily log to explore associations on an iPhone 1
 - Align the selected observations using their timestamps and interval boundaries. Exclude input behavior occurring after the relevant output. Use the same analysis flow for all supported measurements. Show usable dates and number of observations.
 - Choose and validate an estimation method appropriate to the variable types. With multiple inputs, estimate each association accounting for the other selected inputs. Explain when available data cannot distinguish their contributions. Interaction modeling is deferred.
 - Use a general result view driven by method output. Deterministically format the estimate in meaningful units, with the selected names and confidence level. A chart can clarify a difference, trend or curve returned by the method. Show uncertainty and distinguish observations from fitted estimates. Results describe associations. No LLM or variable-pair-specific interpretation is needed.
-- Grade evidence as insufficient, low, moderate or high, with inspectable reasons. Consider usable overlap, variation, missingness, confirmed defaults, approximation, uncertainty and dependence across days. Distinguish insufficient information, an uncertain estimate and a well-supported small association. Validate methods and grade criteria before reporting them.
+- Grade evidence as insufficient, low, moderate or high, with inspectable reasons. Consider usable overlap, variation, missingness, confirmed defaults, uncertainty and dependence across days. Distinguish insufficient information, an uncertain estimate and a well-supported small association. Validate methods and grade criteria before reporting them.
 - On Save, generate an editable default title from the question. Preserve the configuration and identity when reopening, editing and refreshing. All saved analyses live together and behave alike.
 
 ## Discover

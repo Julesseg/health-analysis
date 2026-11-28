@@ -14,7 +14,7 @@ An on-demand Discover search compares many candidate relationships. Assessing a 
 
 - The measured association and its uncertainty.
 - Dates, overlapping coverage, and variation of the selected variables. Source names appear only in Settings.
-- Explicit observations, confirmed defaults, missing values and approximate entries. Unconfirmed defaults are missing.
+- Explicit observations, confirmed defaults and missing values. Unconfirmed defaults are missing.
 - Selected inputs and whether the model can distinguish their associations.
 - Temporal dependence and, when screening discovery candidates, the scope of the search.
 

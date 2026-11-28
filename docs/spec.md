@@ -19,11 +19,21 @@ Use Apple Health and a personal daily log to explore associations on an iPhone 1
 
 ## Daily logging
 
-- Define custom quantities with units, counts, yes/no fields, ordered ratings, unordered categories and optional times of day. Preserve exact or approximate recalled times and the intended local day across travel and daylight-saving changes.
+- Define custom quantities with units, counts, yes/no fields, ordered ratings, unordered categories and optional times of day. Preserve exact local clock times and the intended local day across travel and daylight-saving changes.
 - Manage custom variables from the Log Categories sheet. Log shows a variable from its tracking start through its optional last logging day, inclusive. The sheet still lists archived variables. Confirm before removing a variable or setting an end date that deletes later entries.
 - Show each field’s saved value or applicable configured default. New defaults have effective dates. Applying a default to earlier dates requires an explicit choice and preserves existing entries. A prefilled value alone is missing for analysis.
 - Autosave each valid edit against its selected day. An explicitly recorded zero or no counts immediately. Confirm day records every displayed value, including unchanged defaults. Preserve the distinction between a typed entry and a confirmed default. A skipped day adds no observations.
 - Keep entries when switching days or leaving the form. Incomplete or invalid input preserves the stored valid value. A failed save retains the edit for retry and accurately shows persistence and review state.
+
+## Daily log CSV
+
+- Log offers Import and Export. Export includes recorded daily log values across the full history. Preserve explicit observations and confirmed defaults, including zero and no. Omit untouched defaults and days with no observations.
+- The CSV is a table with one row per custom variable and one column per represented local day. A day cell holds that variable's observation for that date.
+- Match custom variable names ignoring capitalization and surrounding spaces. Keep the existing display spelling on a match. Create a custom variable for an unfamiliar name and show new names before import. A former name after a rename is treated as unfamiliar if no current name matches it.
+- A new variable starts tracking on its earliest imported observation and has no end date by default. Earlier observations in a later import extend its start date. Gaps between observations remain unrecorded unless a value already exists in Log.
+- A supplied observation replaces any saved observation for the same variable and day. Identical observations leave the log unchanged. Import preserves values outside the supplied observations and each day's existing review status. Imported observations become available to analysis immediately.
+- The import page has a Copy prompt button. The prompt describes the CSV format, the person's custom variable definitions and a fictional example. It instructs the LLM to flag ambiguous dates, units and values. Recorded history stays out of the prompt.
+- Validate the entire file before writing. Show new variable names and counts of new and replaced observations before the person chooses Import. Apply the accepted import in one transaction. The [CSV format](daily-log-csv.md) defines the columns, value types, validation and formatting prompt.
 
 ## Building and reading an analysis
 
@@ -31,7 +41,7 @@ Use Apple Health and a personal daily log to explore associations on an iPhone 1
 - Align the selected observations using their timestamps and interval boundaries. Exclude input behavior occurring after the relevant output. Use the same analysis flow for all supported measurements. Show usable dates and number of observations.
 - Choose and validate an estimation method appropriate to the variable types. With multiple inputs, estimate each association accounting for the other selected inputs. Explain when available data cannot distinguish their contributions. Interaction modeling is deferred.
 - Use a general result view driven by method output. Deterministically format the estimate in meaningful units, with the selected names and confidence level. A chart can clarify a difference, trend or curve returned by the method. Show uncertainty and distinguish observations from fitted estimates. Results describe associations. No LLM or variable-pair-specific interpretation is needed.
-- Grade evidence as insufficient, low, moderate or high, with inspectable reasons. Consider usable overlap, variation, missingness, confirmed defaults, approximation, uncertainty and dependence across days. Distinguish insufficient information, an uncertain estimate and a well-supported small association. Validate methods and grade criteria before reporting them.
+- Grade evidence as insufficient, low, moderate or high, with inspectable reasons. Consider usable overlap, variation, missingness, confirmed defaults, uncertainty and dependence across days. Distinguish insufficient information, an uncertain estimate and a well-supported small association. Validate methods and grade criteria before reporting them.
 - On Save, generate an editable default title from the question. Preserve the configuration and identity when reopening, editing and refreshing. All saved analyses live together and behave alike.
 
 ## Discover
@@ -50,4 +60,4 @@ Use Apple Health and a personal daily log to explore associations on an iPhone 1
 
 Drive portable behavior through the HealthAnalysisSession used by SwiftUI, with deterministic data at the Health boundary and a reopenable local store for durability. Use hand-checkable histories for date alignment, missing data, corrections, zeros and default provenance. Validate estimates and confidence on known and null associations, including correlated inputs, dependent observations and discovery selection. Use one lean native iPhone journey for meaningful wiring and accessibility checks. Measure responsiveness on a large history and verify HealthKit data semantics on a real device before making claims about personal records.
 
-The first version stays on-device. Apple Health writes, direct Garmin ingestion, a backend, export/restore, device sync, medical recommendations and push notifications are outside scope.
+The first version stores and processes data on-device. Daily log CSV is the supported exchange format. Full-app backup and restore, Apple Health writes, direct Garmin ingestion, a backend, device sync, medical recommendations and push notifications are outside scope.

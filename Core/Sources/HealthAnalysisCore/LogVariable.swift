@@ -6,11 +6,12 @@ public struct LogVariable: Codable, Identifiable {
         case yesNo
         case rating([LogOption])
         case category([LogOption])
+        case time
 
         public var options: [LogOption] {
             switch self {
             case .rating(let options), .category(let options): options
-            case .count, .yesNo: []
+            case .count, .yesNo, .time: []
             }
         }
 
@@ -19,7 +20,7 @@ public struct LogVariable: Codable, Identifiable {
             case .count(let unit):
                 let unit = unit?.trimmingCharacters(in: .whitespacesAndNewlines)
                 return .count(unit: unit?.isEmpty == false ? unit : nil)
-            case .yesNo:
+            case .yesNo, .time:
                 return self
             case .rating, .category:
                 let options = options.map {
@@ -38,6 +39,7 @@ public struct LogVariable: Codable, Identifiable {
             switch (self, value) {
             case (.count, .count(let count)): count >= 0
             case (.yesNo, .yesNo): true
+            case (.time, .time): true
             case (.rating, .option(let id)), (.category, .option(let id)):
                 options.contains { $0.id == id }
             default: false
@@ -82,6 +84,12 @@ public enum LogValue: Codable, Equatable, Hashable {
     case count(Int)
     case yesNo(Bool)
     case option(UUID)
+    case time(LocalTime)
+
+    public var localTime: LocalTime? {
+        if case .time(let time) = self { return time }
+        return nil
+    }
 }
 
 public enum LogVariableSettingsError: Error, Equatable {

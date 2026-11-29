@@ -13,7 +13,7 @@ public struct HealthAnalysisSession {
     private struct Draft {
         enum Content {
             case text(String)
-            case value(LogValue)
+            case value(LogValue?)
         }
 
         let content: Content
@@ -394,19 +394,27 @@ extension HealthAnalysisSession {
         saveTypedEdit(value, for: key, draft: .value(value))
     }
 
+    public mutating func clearLogTime(_ id: UUID, on day: LogDay) {
+        guard let variable = logVariables.first(where: { $0.id == id }), day >= variable.startDay,
+              variable.kind == .time else { return }
+        saveTypedEdit(nil, for: FieldKey(day: day, variableID: id), draft: .value(nil))
+    }
+
     public mutating func retryTypedEdit(_ id: UUID, on day: LogDay) {
         guard let draft = drafts[FieldKey(day: day, variableID: id)], draft.feedback == .saveFailed else { return }
         switch draft.content {
         case .text(let text): editCount(id, on: day, text: text)
-        case .value(let value): editTypedValue(id, on: day, value: value)
+        case .value(let value?): editTypedValue(id, on: day, value: value)
+        case .value(nil): clearLogTime(id, on: day)
         }
     }
 
-    private mutating func saveTypedEdit(_ value: LogValue, for key: FieldKey, draft: Draft.Content) {
+    private mutating func saveTypedEdit(_ value: LogValue?, for key: FieldKey, draft: Draft.Content) {
         guard var updated = log, var typed = updated.typed else { return }
         do {
             if typed.entries[key.day]?[key.variableID] != value {
                 typed.entries[key.day, default: [:]][key.variableID] = value
+                if typed.entries[key.day]?.isEmpty == true { typed.entries[key.day] = nil }
                 typed.confirmedDefaults[key.day]?[key.variableID] = nil
                 updated.typed = typed
                 try persist(updated)

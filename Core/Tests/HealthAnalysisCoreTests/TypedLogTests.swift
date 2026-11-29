@@ -6,6 +6,107 @@ import Testing
     let zone = TimeZone(identifier: "America/Los_Angeles")!
     let today = Date(timeIntervalSince1970: 1_710_072_000)
 
+    @Test func backdatedWallClockTimeSurvivesDaylightSavingAndReopeningAfterTravel() throws {
+        try withStore { url in
+            let springForward = try Date("2024-03-10T12:00:00Z", strategy: .iso8601)
+            let nextDay = springForward.addingTimeInterval(86_400)
+            let day = LogDay(springForward, timeZone: zone)
+            var session = HealthAnalysisSession(storeURL: url, today: nextDay, timeZone: zone)
+            let time = try #require(LocalTime(hour: 2, minute: 30))
+            let caffeine = try session.createLogVariable(name: "Last caffeine", kind: .time, startDay: day)
+            let otherDay = session.logDay
+            #expect(otherDay != day)
+            session.selectLogDay(day)
+            #expect(session.typedObservation(for: caffeine.id, on: day) == nil)
+            session.editTypedValue(caffeine.id, on: session.logDay, value: .time(time))
+
+            let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo"))
+            let travelInstant = try Date("2024-03-10T21:00:00Z", strategy: .iso8601)
+            var reopened = HealthAnalysisSession(storeURL: url, today: travelInstant, timeZone: tokyo)
+            #expect(reopened.logDay == otherDay)
+            #expect(reopened.typedObservation(for: caffeine.id, on: day) == LogObservation(value: .time(time), origin: .recorded))
+            #expect(reopened.typedObservation(for: caffeine.id, on: reopened.logDay) == nil)
+            #expect(reopened.logStatus(on: day) == .editsSaved)
+            reopened.confirmDay(day)
+
+            let confirmed = HealthAnalysisSession(storeURL: url, today: travelInstant, timeZone: tokyo)
+            #expect(confirmed.logStatus(on: day) == .confirmed)
+            #expect(confirmed.typedObservation(for: caffeine.id, on: day) == LogObservation(value: .time(time), origin: .recorded))
+        }
+    }
+
+    @Test func invalidTimesAndFailedEditsPreserveTheSavedTimeUntilRetry() throws {
+        #expect(LocalTime(hour: 24, minute: 0) == nil)
+        #expect(LocalTime(hour: 23, minute: 60) == nil)
+        #expect(LocalTime(hour: -1, minute: 0) == nil)
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(LocalTime.self, from: Data("1440".utf8))
+        }
+
+        try withStore { url in
+            var session = HealthAnalysisSession(storeURL: url, today: today, timeZone: zone)
+            let day = session.logDay
+            let lastMinute = LogValue.time(try #require(LocalTime(hour: 23, minute: 59)))
+            let midnight = LogValue.time(try #require(LocalTime(hour: 0, minute: 0)))
+            let caffeine = try session.createLogVariable(name: "Last caffeine", kind: .time, startDay: day)
+            session.editTypedValue(caffeine.id, on: day, value: lastMinute)
+            session.editTypedValue(caffeine.id, on: day, value: .count(60))
+            #expect(session.typedObservation(for: caffeine.id, on: day)?.value == lastMinute)
+
+            let backup = url.appendingPathExtension("backup")
+            try FileManager.default.moveItem(at: url, to: backup)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            session.editTypedValue(caffeine.id, on: day, value: midnight)
+            let failed = try #require(session.typedLogFields(on: day).first)
+            #expect(failed.pendingValue == midnight)
+            #expect(failed.feedback == .saveFailed)
+            #expect(failed.observation?.value == lastMinute)
+            #expect(session.dayConfirmation(on: day)?.canSave == false)
+            session.confirmDay(day)
+            #expect(session.logStatus(on: day) == .editsSaved)
+
+            try FileManager.default.removeItem(at: url)
+            try FileManager.default.moveItem(at: backup, to: url)
+            session.retryTypedEdit(caffeine.id, on: day)
+            #expect(session.typedLogFields(on: day).first?.feedback == nil)
+            let reopened = HealthAnalysisSession(storeURL: url, today: today, timeZone: zone)
+            #expect(reopened.typedObservation(for: caffeine.id, on: day) == LogObservation(value: midnight, origin: .recorded))
+        }
+    }
+
+    @Test func clearingATimeRestoresItsDefaultAndKeepsTheDayReviewed() throws {
+        try withStore { url in
+            var session = HealthAnalysisSession(storeURL: url, today: today, timeZone: zone)
+            let day = session.logDay
+            let defaultTime = LogValue.time(try #require(LocalTime(hour: 13, minute: 0)))
+            let caffeine = try session.createLogVariable(
+                name: "Last caffeine", kind: .time, defaultValue: defaultTime, startDay: day
+            )
+            #expect(session.typedObservation(for: caffeine.id, on: day) == nil)
+            session.confirmDay(day)
+            #expect(session.typedObservation(for: caffeine.id, on: day) == LogObservation(value: defaultTime, origin: .confirmedDefault))
+
+            let recordedTime = LogValue.time(try #require(LocalTime(hour: 11, minute: 30)))
+            session.editTypedValue(caffeine.id, on: day, value: recordedTime)
+            let backup = url.appendingPathExtension("backup")
+            try FileManager.default.moveItem(at: url, to: backup)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            session.clearLogTime(caffeine.id, on: day)
+            #expect(session.typedLogFields(on: day).first?.feedback == .saveFailed)
+            #expect(session.typedObservation(for: caffeine.id, on: day)?.value == recordedTime)
+            try FileManager.default.removeItem(at: url)
+            try FileManager.default.moveItem(at: backup, to: url)
+            session.retryTypedEdit(caffeine.id, on: day)
+
+            var reopened = HealthAnalysisSession(storeURL: url, today: today, timeZone: zone)
+            #expect(reopened.typedObservation(for: caffeine.id, on: day) == nil)
+            #expect(reopened.typedLogFields(on: day).first?.assumedDefault == defaultTime)
+            #expect(reopened.logStatus(on: day) == .confirmed)
+            reopened.confirmDay(day)
+            #expect(reopened.typedObservation(for: caffeine.id, on: day) == LogObservation(value: defaultTime, origin: .confirmedDefault))
+        }
+    }
+
     @Test func explicitCountZeroSurvivesInvalidInputAndReopeningOnTheOriginalDay() throws {
         try withStore { url in
             var session = HealthAnalysisSession(storeURL: url, today: today, timeZone: zone, locale: Locale(identifier: "fr_FR"))

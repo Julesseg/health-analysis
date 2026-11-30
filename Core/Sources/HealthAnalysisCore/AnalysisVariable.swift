@@ -1,0 +1,32 @@
+import Foundation
+
+public struct AnalysisVariable: Identifiable, Hashable, Sendable {
+    public enum ID: Hashable, Sendable {
+        case health(String)
+        case log(UUID)
+    }
+
+    public let id: ID
+    public let name: String
+    public let unit: String?
+
+    public init(id: ID, name: String, unit: String? = nil) {
+        self.id = id
+        self.name = name
+        self.unit = unit
+    }
+
+    public static func matching(_ query: String, in catalog: [Self]) -> [Self] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return catalog.filter { query.isEmpty || $0.name.localizedStandardContains(query) }
+    }
+}
+
+public enum HealthDailySummary: Sendable {
+    case sum
+    case mean
+    case timeWeightedMean
+    case equivalentContinuousLevel
+    case events
+    case categories
+}

@@ -25,11 +25,7 @@ struct ContentView: View {
                         }
                         ToolbarItem(placement: .topBarTrailing) {
                             NavigationLink {
-                                Form {
-                                    LabeledContent("Inputs") { Text("None selected") }
-                                    LabeledContent("Output") { Text("None selected") }
-                                }
-                                .navigationTitle("New Analysis")
+                                AnalysisBuilder(session: session)
                             } label: {
                                 Label("New Analysis", systemImage: "plus")
                             }

@@ -20,6 +20,8 @@ Livity's [FAQ](https://www.livity-app.com/en/faq) describes using sleep-window H
 
 Its App Store history mentions automatic Garmin history sync and background syncing, but does not establish exact lookback bounds, per-metric coverage, delivery frequency, or guaranteed background completion. Garmin Connect's own Apple Health integration has separate constraints; do not assign them to Livity's direct integration.
 
+See the [on-demand HealthKit inventory](healthkit-import.md) for the implemented readers and availability limits.
+
 ## Checks still needed
 
 - Confirm Livity's documented export behavior.

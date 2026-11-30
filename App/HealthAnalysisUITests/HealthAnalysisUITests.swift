@@ -2,6 +2,69 @@ import XCTest
 
 final class HealthAnalysisUITests: XCTestCase {
     @MainActor
+    func testSearchesInputsAndOutputBeforeReadingSelectedHealthHistory() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "100000"
+        app.launch()
+
+        app.buttons["New Analysis"].tap()
+        let analyze = app.buttons["Analyze"]
+        XCTAssertFalse(analyze.isEnabled)
+        app.buttons["analysis-inputs"].tap()
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("resting heart")
+        let restingHeartRate = app.buttons["health-variable-HKQuantityTypeIdentifierRestingHeartRate"]
+        XCTAssertTrue(restingHeartRate.waitForExistence(timeout: 5))
+        capture("Inputs Search", app)
+        restingHeartRate.tap()
+        XCTAssertTrue(restingHeartRate.isSelected)
+        app.navigationBars.buttons["Close"].tap()
+        app.navigationBars.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["analysis-inputs"].label.contains("Resting heart rate"))
+        XCTAssertFalse(analyze.isEnabled)
+
+        app.buttons["analysis-output"].tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("blood glucose")
+        let glucose = app.buttons["health-variable-HKQuantityTypeIdentifierBloodGlucose"]
+        XCTAssertTrue(glucose.waitForExistence(timeout: 5))
+        capture("Output Search", app)
+        glucose.tap()
+
+        XCTAssertTrue(analyze.waitForExistence(timeout: 5))
+        XCTAssertTrue(analyze.isEnabled)
+        XCTAssertFalse(app.staticTexts["No readable measurements"].exists)
+        capture("Selected Variables", app)
+        let started = ContinuousClock.now
+        analyze.tap()
+        app.tabBars.buttons["Log"].tap()
+        XCTAssertTrue(app.buttons["Log Categories"].waitForExistence(timeout: 5))
+        let logReachable = ContinuousClock.now
+        app.tabBars.buttons["Analysis"].tap()
+        let prepared = app.staticTexts.matching(
+            NSPredicate(format: "label MATCHES %@", "100,?000 measurements ready")
+        ).firstMatch
+        XCTAssertTrue(prepared.waitForExistence(timeout: 20))
+        let finished = ContinuousClock.now
+        let timing = XCTAttachment(string: """
+            100,000 fixture records. Analyze to Log reachable: \(started.duration(to: logReachable)).
+            Analyze through return to visible prepared history: \(started.duration(to: finished)).
+            """)
+        timing.name = "Health History Fixture Timing"
+        timing.lifetime = .keepAlways
+        add(timing)
+        XCTAssertTrue(app.staticTexts["No readable measurements"].exists)
+        capture("Prepared Health History", app)
+    }
+
+    @MainActor
     func testAnalysisNavigationAndDailyQuantityLog() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -18,8 +81,8 @@ final class HealthAnalysisUITests: XCTestCase {
 
         app.buttons["New Analysis"].tap()
         XCTAssertTrue(app.navigationBars["New Analysis"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Inputs"].exists)
-        XCTAssertTrue(app.staticTexts["Output"].exists)
+        XCTAssertTrue(app.buttons["analysis-inputs"].exists)
+        XCTAssertTrue(app.buttons["analysis-output"].exists)
         capture("New Analysis", app)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["Discover"].tap()

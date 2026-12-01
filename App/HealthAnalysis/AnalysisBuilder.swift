@@ -122,7 +122,6 @@ private struct AnalysisVariablePicker: View {
     let allowsMultiple: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
-    @ScaledMetric(relativeTo: .body) private var iconWidth = 24.0
 
     var body: some View {
         List {
@@ -131,14 +130,14 @@ private struct AnalysisVariablePicker: View {
             if matchingHealth.isEmpty && matchingCustom.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
-            if !matchingHealth.isEmpty {
-                Section("Apple Health") {
-                    ForEach(matchingHealth, content: variableRow)
-                }
+            AppleHealthCategorySections(items: matchingHealth, category: healthCategory) { variable, category in
+                variableRow(variable, category: category)
             }
             if !matchingCustom.isEmpty {
                 Section("Log") {
-                    ForEach(matchingCustom, content: variableRow)
+                    ForEach(matchingCustom) { variable in
+                        variableRow(variable)
+                    }
                 }
             }
         }
@@ -151,7 +150,12 @@ private struct AnalysisVariablePicker: View {
         }
     }
 
-    private func variableRow(_ variable: AnalysisVariable) -> some View {
+    private func healthCategory(for variable: AnalysisVariable) -> AppleHealthCategory {
+        guard case .health(let identifier) = variable.id else { return .otherData }
+        return HealthCatalog.current.categories[identifier] ?? .otherData
+    }
+
+    private func variableRow(_ variable: AnalysisVariable, category: AppleHealthCategory? = nil) -> some View {
         let selected = selection.contains(variable.id)
         return Button {
             if allowsMultiple {
@@ -162,13 +166,8 @@ private struct AnalysisVariablePicker: View {
             }
         } label: {
             HStack(spacing: 12) {
-                if case .health(let identifier) = variable.id,
-                   let icon = HealthCatalog.current.categories[identifier]?.icon {
-                    Image(systemName: icon.symbol)
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(icon.tint)
-                        .frame(width: iconWidth)
-                        .accessibilityHidden(true)
+                if let category {
+                    AppleHealthCategoryIcon(category: category)
                 }
                 VStack(alignment: .leading) {
                     Text(variable.name)
@@ -199,15 +198,19 @@ private struct AnalysisVariablePicker: View {
 private extension PreparedHealthVariable {
     var message: LocalizedStringKey {
         let count = measurements.count
-        return switch failure {
-        case .locked:
+        return switch status {
+        case .failed(.locked):
             count > 0 ? "\(count) cached measurements. Unlock your iPhone to refresh." : "Unlock your iPhone and try again."
-        case .unavailable:
+        case .failed(.unavailable):
             count > 0 ? "\(count) cached measurements. Apple Health is unavailable." : "Apple Health is unavailable."
-        case .queryFailed:
+        case .failed(.queryFailed):
             count > 0 ? "\(count) cached measurements. Refresh failed." : "Couldn’t read this measurement."
-        case nil:
-            count > 0 ? "\(count) measurements ready" : "No readable measurements"
+        case .failed(.storageFailed):
+            count > 0 ? "\(count) cached measurements. Couldn’t save refreshed history." : "Couldn’t open or save this history."
+        case .empty:
+            count > 0 ? "\(count) cached measurements. No readable measurements returned." : "No readable measurements"
+        case .available:
+            "\(count) measurements ready"
         }
     }
 }

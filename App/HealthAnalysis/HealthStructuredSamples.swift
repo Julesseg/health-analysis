@@ -45,13 +45,13 @@ enum HealthStructuredSamples {
                 )
             }
         }
-    ] + workoutStatistics, additionalReadTypes: [.workoutType()])
+    ] + workoutStatistics, additionalReadTypes: [.workoutType()], sourceName: "Workout")
 
     private static let workoutRoute = HealthSampleFamily(
         type: HKSeriesType.workoutRoute(), category: .activity, fields: [
             HealthSampleField("speed", "Workout route speed", "m/s", .mean) { (_: HKWorkoutRoute) in nil },
             HealthSampleField("altitude", "Workout route altitude", "m", .mean) { (_: HKWorkoutRoute) in nil }
-        ], additionalReadTypes: [.workoutType()]
+        ], additionalReadTypes: [.workoutType()], sourceName: "Workout route"
     )
 
     private static let workoutStatistics: [HealthSampleField] = {
@@ -125,7 +125,8 @@ enum HealthStructuredSamples {
             }
         }
         return HealthSampleFamily(
-            type: HKCorrelationType(identifier), category: identifier == .food ? .nutrition : .heart, fields: fields
+            type: HKCorrelationType(identifier), category: identifier == .food ? .nutrition : .heart, fields: fields,
+            sourceName: identifier == .food ? "Meal" : "Blood pressure (paired)"
         )
     }
 
@@ -143,12 +144,12 @@ enum HealthStructuredSamples {
         HealthSampleField("symptoms", "ECG symptoms", nil, .categories) { (sample: HKElectrocardiogram) in
             healthCategory(sample.symptomsStatus.rawValue, labels: [0: "Not set", 1: "None", 2: "Present"])
         }
-    ])
+    ], sourceName: "Electrocardiogram")
 
     private static let audiogram = HealthSampleFamily(type: .audiogramSampleType(), category: .hearing, fields: [
         audiogramField(side: .left, key: "left-air", name: "Left ear air conduction"),
         audiogramField(side: .right, key: "right-air", name: "Right ear air conduction")
-    ])
+    ], sourceName: "Audiogram")
 
     private static func audiogramField(
         side: HKAudiogramSensitivityTestSide,
@@ -194,7 +195,7 @@ enum HealthStructuredSamples {
                 )
             }
         }
-    ])
+    ], sourceName: "State of mind")
 
     private static func moodKind(_ sample: HKStateOfMind) -> HealthMeasurementValue {
         healthCategory(sample.kind.rawValue, labels: [1: "Momentary emotion", 2: "Daily mood"])
@@ -208,11 +209,13 @@ enum HealthStructuredSamples {
         ])
     }
 
-    private static let visionPrescription = HealthSampleFamily(type: .visionPrescriptionType(), category: .otherData, fields:
-        lensFields("glasses", "Glasses", "left", "left eye", lens: { ($0 as? HKGlassesPrescription)?.leftEye })
-        + lensFields("glasses", "Glasses", "right", "right eye", lens: { ($0 as? HKGlassesPrescription)?.rightEye })
-        + lensFields("contacts", "Contacts", "left", "left eye", lens: { ($0 as? HKContactsPrescription)?.leftEye })
-        + lensFields("contacts", "Contacts", "right", "right eye", lens: { ($0 as? HKContactsPrescription)?.rightEye })
+    private static let visionPrescription = HealthSampleFamily(
+        type: .visionPrescriptionType(), category: .otherData,
+        fields: lensFields("glasses", "Glasses", "left", "left eye", lens: { ($0 as? HKGlassesPrescription)?.leftEye })
+            + lensFields("glasses", "Glasses", "right", "right eye", lens: { ($0 as? HKGlassesPrescription)?.rightEye })
+            + lensFields("contacts", "Contacts", "left", "left eye", lens: { ($0 as? HKContactsPrescription)?.leftEye })
+            + lensFields("contacts", "Contacts", "right", "right eye", lens: { ($0 as? HKContactsPrescription)?.rightEye }),
+        sourceName: "Vision prescription"
     )
 
     private static func lensFields(

@@ -56,7 +56,7 @@ public struct HealthAnalysisSession {
         healthReader: (any HealthHistoryReader)? = nil
     ) {
         self.storeURL = storeURL
-        healthImport = healthReader.map { HealthImport(catalog: healthCatalog, reader: $0) }
+        healthImport = healthReader.map { HealthImport(catalog: healthCatalog, reader: $0, logURL: storeURL, timeZone: timeZone) }
         logDay = LogDay(today, timeZone: timeZone)
         quantityFormat = QuantityNumberFormat(locale: locale)
         log = try? DailyLog.open(at: storeURL)
@@ -439,11 +439,33 @@ extension HealthAnalysisSession {
         healthImport?.catalog.map(\.analysisVariable) ?? []
     }
 
+    public var healthSourceCategories: [HealthSourceCategory] { healthImport?.categories ?? [] }
+
+    @MainActor
+    public func requestHealthAccess() async throws {
+        guard let healthImport else { throw HealthReadFailure.unavailable }
+        try await healthImport.requestAccess()
+    }
+
+    @MainActor
+    public func healthSourceOptions(for category: String, now: Date = .now) async throws -> HealthSourceOptions {
+        guard let healthImport else { throw HealthReadFailure.unavailable }
+        return try await healthImport.sourceOptions(for: category, now: now)
+    }
+
+    @MainActor
+    public func selectHealthContributor(
+        _ contributor: String, for category: String, now: Date = .now
+    ) async throws -> PreparedHealthHistory.Status {
+        guard let healthImport else { throw HealthReadFailure.unavailable }
+        return try await healthImport.selectContributor(contributor, for: category, now: now)
+    }
+
     @MainActor
     public func prepareHealthHistory(
-        inputs: Set<AnalysisVariable.ID>, output: AnalysisVariable.ID, refresh: Bool = false
+        inputs: Set<AnalysisVariable.ID>, output: AnalysisVariable.ID, refresh: Bool = false, now: Date = .now
     ) async -> [PreparedHealthVariable] {
-        await healthImport?.prepare(inputs.union([output]), refresh: refresh) ?? []
+        await healthImport?.prepare(inputs.union([output]), refresh: refresh, now: now) ?? []
     }
 
     public var customAnalysisVariables: [AnalysisVariable] {

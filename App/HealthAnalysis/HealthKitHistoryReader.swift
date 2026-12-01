@@ -23,47 +23,84 @@ actor HealthKitHistoryReader: HealthHistoryReader {
         }
     }
 
-    func read(_ scope: HealthReadScope) async throws -> [HealthObservation] {
+    func authorizeCategory(_ sampleType: String) async throws {
+        guard let family = catalog.families[sampleType], family.type.requiresPerObjectAuthorization() else { return }
+        do {
+            try await store.requestPerObjectReadAuthorization(for: family.type, predicate: nil)
+        } catch {
+            throw Self.readFailure(error)
+        }
+    }
+
+    func contributors(for sampleType: String, recentDays: DateInterval?, timeZone: TimeZone) async throws -> HealthContributorInventory {
+        guard HKHealthStore.isHealthDataAvailable(), let family = catalog.families[sampleType] else {
+            throw HealthReadFailure.unavailable
+        }
+        do {
+            let sources = try await sources(for: family.type)
+            let days = if let recentDays, sources.count > 1 {
+                try await recentDaysBySource(for: family.type, interval: recentDays, timeZone: timeZone)
+            } else { [String: Set<Date>]() }
+            return HealthContributorInventory(contributors: sources.map { source in
+                .init(contributor: HealthContributor(id: source.bundleIdentifier, name: source.name),
+                      recentDayCount: days[source.bundleIdentifier]?.count ?? 0)
+            })
+        } catch {
+            throw Self.readFailure(error)
+        }
+    }
+
+    private func recentDaysBySource(
+        for type: HKSampleType, interval: DateInterval, timeZone: TimeZone
+    ) async throws -> [String: Set<Date>] {
+        let recent = HKQuery.predicateForSamples(withStart: interval.start, end: interval.end, options: .strictStartDate)
+        let predicate = HKSamplePredicate.sample(type: type, predicate: recent)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        var days: [String: Set<Date>] = [:]
+        var anchor: HKQueryAnchor?
+        while let batch = try await nextBatch(for: predicate, after: anchor) {
+            for sample in batch.addedSamples {
+                let id = sample.sourceRevision.source.bundleIdentifier
+                days[id, default: []].insert(calendar.startOfDay(for: sample.startDate))
+            }
+            anchor = batch.newAnchor
+        }
+        return days
+    }
+
+    func read(_ scope: HealthReadScope) async throws -> HealthReadBatch {
         guard HKHealthStore.isHealthDataAvailable(),
               var family = catalog.families[scope.sampleType] else { throw HealthReadFailure.unavailable }
         if let fields = scope.fields {
             let selected = family.fields.filter { fields.contains(family.id(for: $0)) }
-            guard !selected.isEmpty else { return [] }
+            guard !selected.isEmpty else { return HealthReadBatch(observations: []) }
             family.fields = selected
         }
         do {
-            if family.type.requiresPerObjectAuthorization() {
-                try await store.requestPerObjectReadAuthorization(for: family.type, predicate: nil)
-            }
             return try await read(family, contributor: scope.contributor)
         } catch {
             throw Self.readFailure(error)
         }
     }
 
-    private func read(_ family: HealthSampleFamily, contributor: String?) async throws -> [HealthObservation] {
-        let predicate: NSPredicate?
+    private func sources(for type: HKSampleType) async throws -> [HKSource] {
+        try await HKSourceQueryDescriptor(predicate: HKSamplePredicate.sample(type: type)).result(for: store)
+    }
+
+    private func read(_ family: HealthSampleFamily, contributor: String?) async throws -> HealthReadBatch {
+        var predicate: NSPredicate?
         if let contributor {
-            let sources = try await HKSourceQueryDescriptor(
-                predicate: HKSamplePredicate.sample(type: family.type)
-            ).result(for: store)
-            guard let source = sources.first(where: { $0.bundleIdentifier == contributor }) else { return [] }
-            predicate = HKQuery.predicateForObjects(from: source)
-        } else {
-            predicate = nil
+            let source = try await sources(for: family.type).first { $0.bundleIdentifier == contributor }
+            // A source with no remaining samples can still have deletion records.
+            predicate = source.map { HKQuery.predicateForObjects(from: $0) }
         }
 
         let samplePredicate = HKSamplePredicate.sample(type: family.type, predicate: predicate)
         var anchor: HKQueryAnchor?
         var observations: [HealthObservation] = []
         var deletedRecords: Set<UUID> = []
-        while true {
-            try Task.checkCancellation()
-            let batch = try await HKAnchoredObjectQueryDescriptor(
-                predicates: [samplePredicate], anchor: anchor, limit: Self.batchSize
-            ).result(for: store)
-            if batch.addedSamples.isEmpty && batch.deletedObjects.isEmpty { break }
-            guard anchor != batch.newAnchor else { throw HealthReadFailure.queryFailed }
+        while let batch = try await nextBatch(for: samplePredicate, after: anchor) {
             let samples = batch.addedSamples.filter {
                 contributor == nil || $0.sourceRevision.source.bundleIdentifier == contributor
             }
@@ -82,10 +119,19 @@ actor HealthKitHistoryReader: HealthHistoryReader {
             anchor = batch.newAnchor
             await Task.yield()
         }
-        if !deletedRecords.isEmpty {
-            observations.removeAll { deletedRecords.contains($0.record) }
-        }
-        return observations
+        return HealthReadBatch(observations: observations, deletedRecords: deletedRecords)
+    }
+
+    private func nextBatch(
+        for predicate: HKSamplePredicate<HKSample>, after anchor: HKQueryAnchor?
+    ) async throws -> HKAnchoredObjectQueryDescriptor<HKSample>.Result? {
+        try Task.checkCancellation()
+        let batch = try await HKAnchoredObjectQueryDescriptor(
+            predicates: [predicate], anchor: anchor, limit: Self.batchSize
+        ).result(for: store)
+        if batch.addedSamples.isEmpty && batch.deletedObjects.isEmpty { return nil }
+        guard anchor != batch.newAnchor else { throw HealthReadFailure.queryFailed }
+        return batch
     }
 
     private func mapRecord(_ sample: HKSample, in family: HealthSampleFamily) async throws -> [HealthObservation] {

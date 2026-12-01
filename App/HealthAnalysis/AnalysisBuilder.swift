@@ -122,7 +122,6 @@ private struct AnalysisVariablePicker: View {
     let allowsMultiple: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
-    @ScaledMetric(relativeTo: .body) private var iconWidth = 24.0
 
     var body: some View {
         List {
@@ -163,12 +162,8 @@ private struct AnalysisVariablePicker: View {
         } label: {
             HStack(spacing: 12) {
                 if case .health(let identifier) = variable.id,
-                   let icon = HealthCatalog.current.categories[identifier]?.icon {
-                    Image(systemName: icon.symbol)
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(icon.tint)
-                        .frame(width: iconWidth)
-                        .accessibilityHidden(true)
+                   let category = HealthCatalog.current.categories[identifier] {
+                    AppleHealthCategoryIcon(category: category)
                 }
                 VStack(alignment: .leading) {
                     Text(variable.name)

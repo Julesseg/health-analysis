@@ -22,3 +22,17 @@ enum AppleHealthCategory: Sendable {
         }
     }
 }
+
+struct AppleHealthCategoryIcon: View {
+    let category: AppleHealthCategory
+    @ScaledMetric(relativeTo: .body) private var width = 24.0
+
+    var body: some View {
+        let icon = category.icon
+        Image(systemName: icon.symbol)
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(icon.tint)
+            .frame(width: width)
+            .accessibilityHidden(true)
+    }
+}

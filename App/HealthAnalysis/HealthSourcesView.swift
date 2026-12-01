@@ -17,8 +17,17 @@ struct HealthSourcesView: View {
     var body: some View {
         List {
             ForEach(categories) { category in
-                NavigationLink(category.name) { HealthSourcePicker(session: session, category: category) }
-                    .accessibilityIdentifier("health-source-category-\(category.id)")
+                NavigationLink {
+                    HealthSourcePicker(session: session, category: category)
+                } label: {
+                    HStack(spacing: 12) {
+                        if let healthCategory = HealthCatalog.current.families[category.id]?.category {
+                            AppleHealthCategoryIcon(category: healthCategory)
+                        }
+                        Text(category.name)
+                    }
+                }
+                .accessibilityIdentifier("health-source-category-\(category.id)")
             }
         }
         .overlay {

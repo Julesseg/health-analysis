@@ -18,6 +18,9 @@ final class HealthAnalysisUITests: XCTestCase {
         app.buttons["Settings"].tap()
         XCTAssertTrue(sourceCategories.waitForExistence(timeout: 5))
         capture("Settings With Apple Health Sources", app)
+        app.buttons["Request Apple Health Access"].tap()
+        XCTAssertTrue(app.staticTexts["Manage access in Health under Profile → Privacy → Apps → Health Analysis."].waitForExistence(timeout: 5))
+        capture("Apple Health Access Requested", app)
         sourceCategories.tap()
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))

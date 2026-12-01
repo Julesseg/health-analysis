@@ -442,6 +442,12 @@ extension HealthAnalysisSession {
     public var healthSourceCategories: [HealthSourceCategory] { healthImport?.categories ?? [] }
 
     @MainActor
+    public func requestHealthAccess() async throws {
+        guard let healthImport else { throw HealthReadFailure.unavailable }
+        try await healthImport.requestAccess()
+    }
+
+    @MainActor
     public func healthSourceOptions(for category: String, now: Date = .now) async throws -> HealthSourceOptions {
         guard let healthImport else { throw HealthReadFailure.unavailable }
         return try await healthImport.sourceOptions(for: category, now: now)

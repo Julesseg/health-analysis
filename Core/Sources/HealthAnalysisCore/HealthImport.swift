@@ -116,6 +116,10 @@ actor HealthImport {
         }
     }
 
+    func requestAccess() async throws {
+        try await reader.authorize(Set(catalog.map(\.identifier)))
+    }
+
     func sourceOptions(for sampleType: String, now: Date) async throws -> HealthSourceOptions {
         guard let fields = fieldsByCategory[sampleType] else { throw HealthReadFailure.unavailable }
         try await reader.authorize(fields)

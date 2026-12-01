@@ -4,6 +4,27 @@ import Testing
 
 struct HealthHistoryTests {
     @MainActor
+    @Test func requestingAccessForTheCatalogDoesNotDiscoverSourcesOrReadHistory() async throws {
+        let fixture = HistoryFixture(observations: [])
+        let session = HealthAnalysisSession(
+            storeURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+            healthCatalog: [
+                .init(identifier: "steps", sampleType: "steps", name: "Steps", unit: "count", dailySummary: .sum),
+                .init(identifier: "workout/duration", sampleType: "workout", name: "Workout duration", unit: "min", dailySummary: .sum),
+                .init(identifier: "workout/heart-rate", sampleType: "workout", name: "Workout heart rate", unit: "count/min", dailySummary: .mean)
+            ],
+            healthReader: fixture
+        )
+
+        try await session.requestHealthAccess()
+
+        #expect(await fixture.authorizations == [["steps", "workout/duration", "workout/heart-rate"]])
+        #expect(await fixture.categoryAuthorizations.isEmpty)
+        #expect(await fixture.sourceRequests.isEmpty)
+        #expect(await fixture.requests.isEmpty)
+    }
+
+    @MainActor
     @Test func sessionResolvesOneContributorLazilyAndKeepsThatChoiceWhenReopened() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -324,6 +345,7 @@ private actor HistoryFixture: HealthHistoryReader {
     private var blockedRead: CheckedContinuation<Void, Never>?
     private var blockedReadObserver: CheckedContinuation<Void, Never>?
     private(set) var authorizations: [Set<String>] = []
+    private(set) var categoryAuthorizations: [String] = []
     private(set) var requests: [HealthReadScope] = []
     private(set) var sourceRequests: [String] = []
 
@@ -335,6 +357,7 @@ private actor HistoryFixture: HealthHistoryReader {
     func authorize(_ variables: Set<String>) async throws { authorizations.append(variables) }
 
     func authorizeCategory(_ sampleType: String) async throws {
+        categoryAuthorizations.append(sampleType)
         if deniedCategories.contains(sampleType) { throw HealthReadFailure.unavailable }
     }
 

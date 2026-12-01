@@ -28,6 +28,7 @@ final class HealthAnalysisUITests: XCTestCase {
         search.tap()
         search.typeText("resting heart")
         XCTAssertTrue(restingHeartRate.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Heart"].exists)
         restingHeartRate.tap()
         XCTAssertTrue(watch.waitForExistence(timeout: 5))
         XCTAssertTrue(watch.isSelected)
@@ -88,10 +89,13 @@ final class HealthAnalysisUITests: XCTestCase {
 
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Activity"].exists)
+        capture("Inputs by Category", app)
         search.tap()
         search.typeText("resting heart")
         let restingHeartRate = app.buttons["health-variable-HKQuantityTypeIdentifierRestingHeartRate"]
         XCTAssertTrue(restingHeartRate.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Heart"].exists)
         capture("Inputs Search", app)
         restingHeartRate.tap()
         XCTAssertTrue(restingHeartRate.isSelected)
@@ -102,10 +106,13 @@ final class HealthAnalysisUITests: XCTestCase {
 
         app.buttons["analysis-output"].tap()
         XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Activity"].exists)
+        capture("Output by Category", app)
         search.tap()
         search.typeText("blood glucose")
         let glucose = app.buttons["health-variable-HKQuantityTypeIdentifierBloodGlucose"]
         XCTAssertTrue(glucose.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Other Data"].exists)
         capture("Output Search", app)
         glucose.tap()
 

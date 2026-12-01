@@ -130,14 +130,14 @@ private struct AnalysisVariablePicker: View {
             if matchingHealth.isEmpty && matchingCustom.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
-            if !matchingHealth.isEmpty {
-                Section("Apple Health") {
-                    ForEach(matchingHealth, content: variableRow)
-                }
+            AppleHealthCategorySections(items: matchingHealth, category: healthCategory) { variable, category in
+                variableRow(variable, category: category)
             }
             if !matchingCustom.isEmpty {
                 Section("Log") {
-                    ForEach(matchingCustom, content: variableRow)
+                    ForEach(matchingCustom) { variable in
+                        variableRow(variable)
+                    }
                 }
             }
         }
@@ -150,7 +150,12 @@ private struct AnalysisVariablePicker: View {
         }
     }
 
-    private func variableRow(_ variable: AnalysisVariable) -> some View {
+    private func healthCategory(for variable: AnalysisVariable) -> AppleHealthCategory {
+        guard case .health(let identifier) = variable.id else { return .otherData }
+        return HealthCatalog.current.categories[identifier] ?? .otherData
+    }
+
+    private func variableRow(_ variable: AnalysisVariable, category: AppleHealthCategory? = nil) -> some View {
         let selected = selection.contains(variable.id)
         return Button {
             if allowsMultiple {
@@ -161,8 +166,7 @@ private struct AnalysisVariablePicker: View {
             }
         } label: {
             HStack(spacing: 12) {
-                if case .health(let identifier) = variable.id,
-                   let category = HealthCatalog.current.categories[identifier] {
+                if let category {
                     AppleHealthCategoryIcon(category: category)
                 }
                 VStack(alignment: .leading) {

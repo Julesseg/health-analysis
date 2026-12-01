@@ -3,12 +3,27 @@ import SwiftUI
 
 @main
 struct HealthAnalysisApp: App {
-    @State private var session = HealthAnalysisSession(storeURL: Self.storeURL)
+    @State private var session = Self.makeSession()
 
     var body: some Scene {
         WindowGroup {
             ContentView(session: $session)
         }
+    }
+
+    private static func makeSession() -> HealthAnalysisSession {
+        let catalog = HealthCatalog.current
+        let reader: any HealthHistoryReader
+        #if DEBUG
+        if let fixture = AnalysisHealthFixture.configured {
+            reader = fixture
+        } else {
+            reader = HealthKitHistoryReader(catalog: catalog)
+        }
+        #else
+        reader = HealthKitHistoryReader(catalog: catalog)
+        #endif
+        return HealthAnalysisSession(storeURL: storeURL, healthCatalog: catalog.variables, healthReader: reader)
     }
 
     private static var storeURL: URL {

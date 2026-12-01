@@ -25,5 +25,5 @@ Tagged or manually dispatched App Store releases use the distribution certificat
 - [Native iOS interface design](docs/ui-design.md)
 - [Domain glossary](GLOSSARY.md)
 - [Native iPhone architecture decision](docs/adr/0001-native-iphone-on-device-analysis.md)
-- [Data sources and verification still needed](docs/data-sources.md)
+- [Apple Health import inventory](docs/healthkit-import.md)
 - [Analysis evidence and confidence](docs/analysis-evidence.md)

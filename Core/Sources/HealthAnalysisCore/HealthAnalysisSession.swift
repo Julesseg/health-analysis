@@ -38,6 +38,7 @@ public struct HealthAnalysisSession {
 
     public private(set) var tab: Tab = .analysis
     public private(set) var logDay: LogDay
+    private let healthImport: HealthImport?
     private let storeURL: URL
     private let quantityFormat: QuantityNumberFormat
     private var log: DailyLog?
@@ -50,9 +51,12 @@ public struct HealthAnalysisSession {
         storeURL: URL,
         today: Date = .now,
         timeZone: TimeZone = .autoupdatingCurrent,
-        locale: Locale = .autoupdatingCurrent
+        locale: Locale = .autoupdatingCurrent,
+        healthCatalog: [ImportedHealthVariable] = [],
+        healthReader: (any HealthHistoryReader)? = nil
     ) {
         self.storeURL = storeURL
+        healthImport = healthReader.map { HealthImport(catalog: healthCatalog, reader: $0) }
         logDay = LogDay(today, timeZone: timeZone)
         quantityFormat = QuantityNumberFormat(locale: locale)
         log = try? DailyLog.open(at: storeURL)
@@ -427,5 +431,23 @@ extension HealthAnalysisSession {
         } catch {
             drafts[key] = Draft(content: draft, feedback: .saveFailed)
         }
+    }
+}
+
+extension HealthAnalysisSession {
+    public var healthAnalysisVariables: [AnalysisVariable] {
+        healthImport?.catalog.map(\.analysisVariable) ?? []
+    }
+
+    @MainActor
+    public func prepareHealthHistory(
+        inputs: Set<AnalysisVariable.ID>, output: AnalysisVariable.ID, refresh: Bool = false
+    ) async -> [PreparedHealthVariable] {
+        await healthImport?.prepare(inputs.union([output]), refresh: refresh) ?? []
+    }
+
+    public var customAnalysisVariables: [AnalysisVariable] {
+        quantities.map { AnalysisVariable(id: .log($0.id), name: $0.name, unit: $0.unit) }
+            + logVariables.map { AnalysisVariable(id: .log($0.id), name: $0.name) }
     }
 }

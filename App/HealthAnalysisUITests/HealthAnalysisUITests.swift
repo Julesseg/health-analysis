@@ -2,6 +2,74 @@ import XCTest
 
 final class HealthAnalysisUITests: XCTestCase {
     @MainActor
+    func testChoosesAndReopensOneAppleHealthSourceInSettings() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "5"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_ALTERNATE_SOURCE"] = "1"
+        app.launch()
+
+        let sourceCategories = app.buttons["Apple Health Sources"]
+        let restingHeartRate = app.buttons["health-source-category-HKQuantityTypeIdentifierRestingHeartRate"]
+        let watch = app.buttons["health-contributor-fixture.watch"]
+        let phone = app.buttons["health-contributor-fixture.phone"]
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(sourceCategories.waitForExistence(timeout: 5))
+        capture("Settings With Apple Health Sources", app)
+        sourceCategories.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        capture("Apple Health Source Categories", app)
+        search.tap()
+        search.typeText("resting heart")
+        XCTAssertTrue(restingHeartRate.waitForExistence(timeout: 5))
+        restingHeartRate.tap()
+        XCTAssertTrue(watch.waitForExistence(timeout: 5))
+        XCTAssertTrue(watch.isSelected)
+        XCTAssertFalse(phone.isSelected)
+        capture("Apple Health Initial Source", app)
+
+        phone.tap()
+        XCTAssertTrue(phone.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertFalse(watch.isSelected)
+        capture("Apple Health Switched Source", app)
+
+        app.terminate()
+        app.launch()
+        app.buttons["Settings"].tap()
+        sourceCategories.tap()
+        search.tap()
+        search.typeText("resting heart")
+        restingHeartRate.tap()
+        XCTAssertTrue(phone.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertFalse(watch.isSelected)
+
+        app.navigationBars["Resting heart rate"].buttons.firstMatch.tap()
+        let closeSearch = app.navigationBars.buttons["Close"]
+        if closeSearch.exists { closeSearch.tap() }
+        app.navigationBars["Apple Health Sources"].buttons.firstMatch.tap()
+        app.buttons["Done"].tap()
+        app.buttons["New Analysis"].tap()
+        app.buttons["analysis-inputs"].tap()
+        search.tap()
+        search.typeText("resting heart")
+        app.buttons["health-variable-HKQuantityTypeIdentifierRestingHeartRate"].tap()
+        app.navigationBars.buttons["Close"].tap()
+        app.navigationBars.buttons["Done"].tap()
+        app.buttons["analysis-output"].tap()
+        search.tap()
+        search.typeText("blood glucose")
+        app.buttons["health-variable-HKQuantityTypeIdentifierBloodGlucose"].tap()
+        app.buttons["Analyze"].tap()
+        XCTAssertTrue(app.staticTexts["2 measurements ready"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Fixture watch"].exists)
+        XCTAssertFalse(app.staticTexts["Fixture phone"].exists)
+        capture("Prepared History After Source Switch", app)
+    }
+
+    @MainActor
     func testSearchesInputsAndOutputBeforeReadingSelectedHealthHistory() {
         continueAfterFailure = false
         let app = XCUIApplication()

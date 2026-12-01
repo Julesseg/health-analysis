@@ -3,6 +3,217 @@ import HealthAnalysisCore
 import Testing
 
 struct HealthHistoryTests {
+    @MainActor
+    @Test func sessionResolvesOneContributorLazilyAndKeepsThatChoiceWhenReopened() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let old = now.addingTimeInterval(-120 * 86_400)
+        let yesterday = now.addingTimeInterval(-86_400)
+        let fixture = HistoryFixture(observations: [
+            observation("sdnn", old, "watch"), observation("sdnn", now, "watch"),
+            observation("sdnn", yesterday, "phone"), observation("sdnn", now, "phone"),
+            observation("rmssd", now, "watch"), observation("rmssd", now.addingTimeInterval(-30), "watch"),
+            observation("rmssd", now.addingTimeInterval(-60), "watch"), observation("rmssd", yesterday, "phone"),
+            observation("rmssd", now, "phone")
+        ], preferred: ["sdnn": "watch"])
+        let catalog: [ImportedHealthVariable] = [
+            .init(identifier: "sdnn", sampleType: "sdnn", name: "HRV (SDNN)", unit: "ms", dailySummary: .mean),
+            .init(identifier: "rmssd", sampleType: "rmssd", name: "HRV (RMSSD)", unit: "ms", dailySummary: .mean)
+        ]
+        let sdnn = AnalysisVariable.ID.health("sdnn")
+        let rmssd = AnalysisVariable.ID.health("rmssd")
+        func open() -> HealthAnalysisSession {
+            HealthAnalysisSession(storeURL: directory.appendingPathComponent("DailyLog.json"),
+                                  healthCatalog: catalog, healthReader: fixture)
+        }
+
+        let session = open()
+        #expect(session.healthSourceCategories.map(\.name) == ["HRV (RMSSD)", "HRV (SDNN)"])
+        #expect(await fixture.sourceRequests.isEmpty)
+        let result = await session.prepareHealthHistory(inputs: [sdnn], output: rmssd, now: now)
+        #expect(result[0].measurements.map(\.start) == [old, now])
+        #expect(result[0].measurements.map(\.contributor.id) == ["watch", "watch"])
+        #expect(result[1].measurements.map(\.contributor.id) == ["phone", "phone"])
+
+        await fixture.setPreferred(["sdnn": "phone"])
+        let reopened = await open().prepareHealthHistory(inputs: [sdnn], output: rmssd, refresh: true, now: now)
+        #expect(reopened[0].measurements == result[0].measurements)
+        #expect(await fixture.sourceRequests.sorted() == ["rmssd", "sdnn"])
+    }
+
+    @MainActor
+    @Test func switchingSourceRebuildsTheWholeCategoryWithoutFillingItsGaps() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let old = now.addingTimeInterval(-120 * 86_400)
+        let yesterday = now.addingTimeInterval(-86_400)
+        let fixture = HistoryFixture(observations: [
+            observation("workout/duration", yesterday, "watch"), observation("workout/heart-rate", yesterday, "watch"),
+            observation("workout/duration", old, "phone"), observation("workout/duration", now, "phone"),
+            observation("workout/heart-rate", old, "phone"), observation("workout/heart-rate", now, "phone"),
+            observation("steps", yesterday, "watch")
+        ], preferred: ["workout": "watch"])
+        let catalog: [ImportedHealthVariable] = [
+            .init(identifier: "workout/duration", sampleType: "workout", name: "Workout duration", unit: "min", dailySummary: .sum),
+            .init(identifier: "workout/heart-rate", sampleType: "workout", name: "Workout heart rate", unit: "count/min", dailySummary: .mean),
+            .init(identifier: "steps", sampleType: "steps", name: "Steps", unit: "count", dailySummary: .sum)
+        ]
+        func open() -> HealthAnalysisSession {
+            HealthAnalysisSession(storeURL: directory.appendingPathComponent("DailyLog.json"),
+                                  healthCatalog: catalog, healthReader: fixture)
+        }
+        let session = open()
+        let options = try await session.healthSourceOptions(for: "workout", now: now)
+        #expect(options.selected?.id == "watch")
+        #expect(options.contributors.map(\.id) == ["phone", "watch"])
+        #expect(await fixture.requests.isEmpty)
+
+        let duration = AnalysisVariable.ID.health("workout/duration")
+        let heartRate = AnalysisVariable.ID.health("workout/heart-rate")
+        let before = await session.prepareHealthHistory(inputs: [], output: duration, now: now)
+        #expect(before.first?.measurements.map(\.start) == [yesterday])
+        await fixture.lock()
+        #expect(try await session.selectHealthContributor("phone", for: "workout", now: now) == .failed(.locked))
+        let failedSwitch = await open().prepareHealthHistory(inputs: [], output: duration, now: now)
+        #expect(failedSwitch.first?.status == .failed(.locked))
+        #expect(failedSwitch.first?.measurements.isEmpty == true)
+        await fixture.unlock()
+        let retry = try await open().healthSourceOptions(for: "workout", now: now)
+        #expect(retry.selected?.id == "phone")
+        #expect(retry.lastRefreshStatus == .failed(.locked))
+        #expect(try await session.selectHealthContributor("phone", for: "workout", now: now) == .available)
+        #expect(await fixture.requests.last == HealthReadScope(sampleType: "workout", contributor: "phone"))
+
+        let after = await session.prepareHealthHistory(inputs: [duration], output: heartRate, now: now)
+        #expect(after.map { $0.measurements.map(\.start) } == [[old, now], [old, now]])
+        #expect(await fixture.requests.count == 4)
+        #expect(await fixture.sourceRequests == ["workout", "workout"])
+        let reopened = try await open().healthSourceOptions(for: "workout", now: now)
+        #expect(reopened.selected?.id == "phone")
+    }
+
+    @MainActor
+    @Test func sessionReconcilesRecordIdentityAndKeepsDurableHistoryUntilThereIsEvidenceOfDeletion() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let first = observation("steps", now.addingTimeInterval(-86_400), "watch")
+        let second = observation("steps", now, "watch")
+        let corrected = HealthObservation(
+            variable: second.variable, record: second.record, start: second.start, end: second.end,
+            contributor: second.contributor, value: .quantity(321, unit: "count")
+        )
+        let fixture = HistoryFixture(observations: [first, second, second])
+        let steps = AnalysisVariable.ID.health("steps")
+        func open() -> HealthAnalysisSession {
+            HealthAnalysisSession(
+                storeURL: directory.appendingPathComponent("DailyLog.json"),
+                healthCatalog: [.init(identifier: "steps", sampleType: "steps", name: "Steps", unit: "count", dailySummary: .sum)],
+                healthReader: fixture
+            )
+        }
+
+        let initial = try #require(await open().prepareHealthHistory(inputs: [], output: steps, now: now).first)
+        #expect(initial.measurements == [first, second])
+        #expect(initial.status == .available)
+        #expect(initial.lastSuccessfulRead != nil)
+
+        let session = open()
+        let reused = await session.prepareHealthHistory(inputs: [], output: steps, now: now)
+        #expect(reused.first?.measurements == initial.measurements)
+        #expect(await fixture.requests.count == 1)
+
+        await fixture.lock()
+        let failed = await session.prepareHealthHistory(inputs: [], output: steps, refresh: true, now: now)
+        #expect(failed.first?.status == .failed(.locked))
+        #expect(failed.first?.measurements == initial.measurements)
+        #expect(failed.first?.lastSuccessfulRead == initial.lastSuccessfulRead)
+
+        await fixture.replaceRead(observations: [])
+        let empty = await open().prepareHealthHistory(inputs: [], output: steps, now: now)
+        #expect(empty.first?.status == .empty)
+        #expect(empty.first?.measurements == initial.measurements)
+        #expect(empty.first?.lastSuccessfulRead == initial.lastSuccessfulRead)
+
+        await fixture.replaceRead(observations: [corrected, corrected], deletedRecords: [first.record])
+        let updated = await session.prepareHealthHistory(inputs: [], output: steps, refresh: true, now: now)
+        #expect(updated.first?.measurements == [corrected])
+
+        await fixture.replaceRead(observations: [], deletedRecords: [second.record])
+        let deleted = await open().prepareHealthHistory(inputs: [], output: steps, refresh: true, now: now)
+        #expect(deleted.first?.measurements.isEmpty == true)
+        let afterReopening = await open().prepareHealthHistory(inputs: [], output: steps, now: now)
+        #expect(afterReopening.first?.measurements.isEmpty == true)
+        #expect(await fixture.requests.count == 5)
+
+        let nextDay = now.addingTimeInterval(86_400)
+        let newest = observation("steps", nextDay, "watch")
+        await fixture.replaceRead(observations: [newest])
+        let nextAnalysis = await open().prepareHealthHistory(inputs: [], output: steps, now: nextDay)
+        #expect(nextAnalysis.first?.measurements == [newest])
+        #expect(await fixture.requests.count == 6)
+    }
+
+    @MainActor
+    @Test func aRefreshOnlyMarksFieldsWithReadEvidenceAsCurrent() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let yesterday = Date(timeIntervalSince1970: 1_700_000_000)
+        let today = yesterday.addingTimeInterval(86_400)
+        let earlierDuration = observation("workout/duration", yesterday, "watch")
+        let earlierHeartRate = observation("workout/heart-rate", yesterday, "watch")
+        let laterDuration = observation("workout/duration", today, "watch")
+        let fixture = HistoryFixture(observations: [earlierDuration, earlierHeartRate])
+        let session = HealthAnalysisSession(
+            storeURL: directory.appendingPathComponent("DailyLog.json"),
+            healthCatalog: [
+                .init(identifier: "workout/duration", sampleType: "workout", name: "Workout duration", unit: "min", dailySummary: .sum),
+                .init(identifier: "workout/heart-rate", sampleType: "workout", name: "Workout heart rate", unit: "count/min", dailySummary: .mean)
+            ],
+            healthReader: fixture
+        )
+        let duration = AnalysisVariable.ID.health("workout/duration")
+        let heartRate = AnalysisVariable.ID.health("workout/heart-rate")
+        _ = await session.prepareHealthHistory(inputs: [duration], output: heartRate, now: yesterday)
+        await fixture.replaceRead(observations: [laterDuration])
+        _ = await session.prepareHealthHistory(inputs: [], output: duration, now: today)
+        let mixed = await session.prepareHealthHistory(inputs: [duration], output: heartRate, now: today)
+        #expect(await fixture.requests.count == 3)
+        #expect(mixed.map(\.measurements) == [[laterDuration], [earlierHeartRate]])
+        #expect(mixed.map(\.status) == [.available, .empty])
+        #expect(mixed.map(\.lastSuccessfulRead) == [today, yesterday])
+    }
+
+    @MainActor
+    @Test func aSourceChangeWhileAnotherCategoryIsReadingCannotReturnTheOldSource() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let watch = observation("heart", now, "watch")
+        let phone = observation("heart", now, "phone")
+        let steps = observation("steps", now, "watch")
+        let fixture = HistoryFixture(observations: [watch, phone, steps], preferred: ["heart": "watch"])
+        let session = HealthAnalysisSession(
+            storeURL: directory.appendingPathComponent("DailyLog.json"),
+            healthCatalog: [
+                .init(identifier: "heart", sampleType: "heart", name: "Heart rate", unit: "count/min", dailySummary: .mean),
+                .init(identifier: "steps", sampleType: "steps", name: "Steps", unit: "count", dailySummary: .sum)
+            ],
+            healthReader: fixture
+        )
+        _ = try await session.healthSourceOptions(for: "heart", now: now)
+        await fixture.blockRead(for: "steps")
+        let running = Task {
+            await session.prepareHealthHistory(inputs: [.health("heart")], output: .health("steps"), now: now)
+        }
+        await fixture.waitForBlockedRead()
+        #expect(try await session.selectHealthContributor("phone", for: "heart", now: now) == .available)
+        await fixture.resumeBlockedRead()
+        #expect(await running.value.map(\.measurements) == [[phone], [steps]])
+    }
+
     @Test func preparationReadsOnlySelectedTypesAndKeepsContributorGaps() async throws {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         let second = start.addingTimeInterval(2 * 86_400)
@@ -47,7 +258,8 @@ struct HealthHistoryTests {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         let fixture = HistoryFixture(observations: [
             observation("workout/duration", start, "watch"),
-            observation("workout/heart-rate", start, "watch")
+            observation("workout/heart-rate", start, "watch"),
+            observation("steps", start, "watch")
         ])
         var session = HealthAnalysisSession(
             storeURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
@@ -75,7 +287,7 @@ struct HealthHistoryTests {
         #expect(results.map(\.id) == [duration])
         #expect(results.first?.measurements.count == 1)
         #expect(await fixture.authorizations == [["workout/duration"]])
-        #expect(await fixture.requests == [HealthReadScope(sampleType: "workout", fields: ["workout/duration"])])
+        #expect(await fixture.requests == [HealthReadScope(sampleType: "workout", contributor: "watch", fields: ["workout/duration"])])
 
         let reused = await session.prepareHealthHistory(inputs: [.log(custom.id)], output: duration)
         #expect(reused.first?.measurements == results.first?.measurements)
@@ -85,6 +297,12 @@ struct HealthHistoryTests {
         let locked = await session.prepareHealthHistory(inputs: [duration], output: heartRate, refresh: true)
         #expect(locked.map(\.failure) == [.locked, .locked])
         #expect(locked.map { $0.measurements.count } == [1, 0])
+
+        await fixture.unlock()
+        await fixture.denyCategoryAuthorization(for: "workout")
+        let denied = await session.prepareHealthHistory(inputs: [duration], output: .health("steps"), refresh: true)
+        #expect(denied.map(\.status) == [.failed(.unavailable), .available])
+        #expect(denied.map { $0.measurements.count } == [1, 1])
     }
 
     private func observation(_ variable: String, _ date: Date, _ contributor: String) -> HealthObservation {
@@ -97,25 +315,82 @@ struct HealthHistoryTests {
 }
 
 private actor HistoryFixture: HealthHistoryReader {
-    private let observations: [HealthObservation]
+    private var observations: [HealthObservation]
+    private var deletedRecords: Set<UUID> = []
+    private var preferred: [String: String]
     private var locked = false
+    private var deniedCategories: Set<String> = []
+    private var blockedType: String?
+    private var blockedRead: CheckedContinuation<Void, Never>?
+    private var blockedReadObserver: CheckedContinuation<Void, Never>?
     private(set) var authorizations: [Set<String>] = []
     private(set) var requests: [HealthReadScope] = []
+    private(set) var sourceRequests: [String] = []
 
-    init(observations: [HealthObservation]) {
+    init(observations: [HealthObservation], preferred: [String: String] = [:]) {
         self.observations = observations
+        self.preferred = preferred
     }
 
     func authorize(_ variables: Set<String>) async throws { authorizations.append(variables) }
 
-    func lock() { locked = true }
+    func authorizeCategory(_ sampleType: String) async throws {
+        if deniedCategories.contains(sampleType) { throw HealthReadFailure.unavailable }
+    }
 
-    func read(_ scope: HealthReadScope) async throws -> [HealthObservation] {
+    func denyCategoryAuthorization(for type: String) { deniedCategories.insert(type) }
+
+    func lock() { locked = true }
+    func unlock() { locked = false }
+
+    func blockRead(for type: String) { blockedType = type }
+
+    func waitForBlockedRead() async {
+        if blockedRead != nil { return }
+        await withCheckedContinuation { blockedReadObserver = $0 }
+    }
+
+    func resumeBlockedRead() {
+        blockedType = nil
+        blockedRead?.resume()
+        blockedRead = nil
+    }
+
+    func replaceRead(observations: [HealthObservation], deletedRecords: Set<UUID> = []) {
+        self.observations = observations
+        self.deletedRecords = deletedRecords
+        locked = false
+    }
+
+    func setPreferred(_ preferred: [String: String]) { self.preferred = preferred }
+
+    func contributors(for sampleType: String, recentDays: DateInterval?, timeZone: TimeZone) async throws -> HealthContributorInventory {
+        sourceRequests.append(sampleType)
+        let matching = observations.filter { $0.variable == sampleType || $0.variable.hasPrefix(sampleType + "/") }
+        let grouped = Dictionary(grouping: matching, by: \.contributor)
+        return HealthContributorInventory(
+            contributors: grouped.map { contributor, readings in
+                let days = Set(readings.filter { recentDays?.contains($0.start) == true }.map { LogDay($0.start, timeZone: timeZone) })
+                return .init(contributor: contributor, recentDayCount: days.count)
+            },
+            preferredID: preferred[sampleType]
+        )
+    }
+
+    func read(_ scope: HealthReadScope) async throws -> HealthReadBatch {
         requests.append(scope)
+        if scope.sampleType == blockedType {
+            await withCheckedContinuation { continuation in
+                blockedRead = continuation
+                blockedReadObserver?.resume()
+                blockedReadObserver = nil
+            }
+        }
         if locked { throw HealthReadFailure.locked }
-        return observations.filter {
-            (scope.fields?.contains($0.variable) ?? ($0.variable == scope.sampleType))
+        let selected = observations.filter {
+            (scope.fields?.contains($0.variable) ?? ($0.variable == scope.sampleType || $0.variable.hasPrefix(scope.sampleType + "/")))
                 && (scope.contributor == nil || $0.contributor.id == scope.contributor)
         }
+        return HealthReadBatch(observations: selected, deletedRecords: deletedRecords)
     }
 }

@@ -199,15 +199,19 @@ private struct AnalysisVariablePicker: View {
 private extension PreparedHealthVariable {
     var message: LocalizedStringKey {
         let count = measurements.count
-        return switch failure {
-        case .locked:
+        return switch status {
+        case .failed(.locked):
             count > 0 ? "\(count) cached measurements. Unlock your iPhone to refresh." : "Unlock your iPhone and try again."
-        case .unavailable:
+        case .failed(.unavailable):
             count > 0 ? "\(count) cached measurements. Apple Health is unavailable." : "Apple Health is unavailable."
-        case .queryFailed:
+        case .failed(.queryFailed):
             count > 0 ? "\(count) cached measurements. Refresh failed." : "Couldn’t read this measurement."
-        case nil:
-            count > 0 ? "\(count) measurements ready" : "No readable measurements"
+        case .failed(.storageFailed):
+            count > 0 ? "\(count) cached measurements. Couldn’t save refreshed history." : "Couldn’t open or save this history."
+        case .empty:
+            count > 0 ? "\(count) cached measurements. No readable measurements returned." : "No readable measurements"
+        case .available:
+            "\(count) measurements ready"
         }
     }
 }

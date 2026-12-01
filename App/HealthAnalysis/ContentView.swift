@@ -41,7 +41,10 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showingSettings) {
             NavigationStack {
-                Form { LabeledContent("App") { Text("Health Analysis") } }
+                Form {
+                    NavigationLink("Apple Health Sources") { HealthSourcesView(session: session) }
+                    LabeledContent("App") { Text("Health Analysis") }
+                }
                     .navigationTitle("Settings")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {

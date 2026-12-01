@@ -14,7 +14,7 @@ public struct HealthReadScope: Hashable, Sendable {
     fileprivate var allFields: Self { Self(sampleType: sampleType, contributor: contributor) }
 }
 
-public struct HealthContributor: Hashable, Sendable {
+public struct HealthContributor: Codable, Hashable, Identifiable, Sendable {
     public let id: String
     public let name: String
 
@@ -24,12 +24,42 @@ public struct HealthContributor: Hashable, Sendable {
     }
 }
 
-public enum HealthMeasurementValue: Equatable, Sendable {
+public struct HealthContributorInventory: Sendable {
+    public struct Entry: Sendable {
+        public let contributor: HealthContributor
+        public let recentDayCount: Int
+
+        public init(contributor: HealthContributor, recentDayCount: Int) {
+            self.contributor = contributor
+            self.recentDayCount = recentDayCount
+        }
+    }
+
+    public let contributors: [Entry]
+    public let preferredID: String?
+
+    public init(contributors: [Entry], preferredID: String? = nil) {
+        self.contributors = contributors
+        self.preferredID = preferredID
+    }
+
+    var preferred: HealthContributor? {
+        if let match = contributors.first(where: { $0.contributor.id == preferredID }) {
+            return match.contributor
+        }
+        return contributors.min { lhs, rhs in
+            if lhs.recentDayCount != rhs.recentDayCount { return lhs.recentDayCount > rhs.recentDayCount }
+            return lhs.contributor.id < rhs.contributor.id
+        }?.contributor
+    }
+}
+
+public enum HealthMeasurementValue: Codable, Equatable, Sendable {
     case quantity(Double, unit: String)
     case category(Int, label: String)
 }
 
-public struct HealthObservation: Equatable, Sendable {
+public struct HealthObservation: Codable, Equatable, Sendable {
     public let variable: String
     public let record: UUID
     public let component: String?
@@ -60,19 +90,36 @@ public struct HealthObservation: Equatable, Sendable {
     }
 }
 
-public enum HealthReadFailure: Error, Equatable, Sendable {
+public enum HealthReadFailure: String, Codable, Error, Sendable {
     case locked
     case unavailable
     case queryFailed
+    case storageFailed
 }
 
 public protocol HealthHistoryReader: Sendable {
     func authorize(_ variables: Set<String>) async throws
-    func read(_ scope: HealthReadScope) async throws -> [HealthObservation]
+    func authorizeCategory(_ sampleType: String) async throws
+    func contributors(for sampleType: String, recentDays: DateInterval?, timeZone: TimeZone) async throws -> HealthContributorInventory
+    func read(_ scope: HealthReadScope) async throws -> HealthReadBatch
+}
+
+public extension HealthHistoryReader {
+    func authorizeCategory(_ sampleType: String) async throws {}
+}
+
+public struct HealthReadBatch: Sendable {
+    public let observations: [HealthObservation]
+    public let deletedRecords: Set<UUID>
+
+    public init(observations: [HealthObservation], deletedRecords: Set<UUID> = []) {
+        self.observations = observations
+        self.deletedRecords = deletedRecords
+    }
 }
 
 public struct PreparedHealthHistory: Sendable {
-    public enum Status: Equatable, Sendable {
+    public enum Status: Codable, Equatable, Sendable {
         case available
         case empty
         case failed(HealthReadFailure)
@@ -80,22 +127,98 @@ public struct PreparedHealthHistory: Sendable {
 
     public let status: Status
     public let series: [String: [HealthObservation]]
+    let lastReadByField: [String: Date]
+    var confirmedFields: Set<String>? = nil
+
+    func status(for field: String) -> Status {
+        if case .failed = status { return status }
+        guard confirmedFields?.contains(field) != false, series[field]?.isEmpty == false else { return .empty }
+        return .available
+    }
 }
 
 public actor HealthHistory {
-    private struct Snapshot {
-        var series: [String: [HealthObservation]]
-        var coveredFields: Set<String>?
+    private struct ObservationKey: Hashable {
+        let record: UUID
+        let component: String?
+    }
 
-        func contains(_ scope: HealthReadScope) -> Bool {
-            guard let coveredFields else { return true }
-            guard let fields = scope.fields else { return false }
-            return fields.isSubset(of: coveredFields)
+    private struct Snapshot: Codable {
+        var series: [String: [HealthObservation]] = [:]
+        var lastReadByField: [String: Date] = [:]
+        var staleFields: Set<String> = []
+        var lastFullRead: Date?
+        var lastFullRefreshStatus: PreparedHealthHistory.Status?
+
+        func isCurrent(_ scope: HealthReadScope, now: Date, timeZone: TimeZone) -> Bool {
+            let today = LogDay(now, timeZone: timeZone)
+            func isToday(_ date: Date?) -> Bool {
+                date.map { LogDay($0, timeZone: timeZone) == today } ?? false
+            }
+            if scope.fields == nil, !isToday(lastFullRead) { return false }
+            let fields = scope.fields ?? Set(lastReadByField.keys)
+            return staleFields.isDisjoint(with: fields) && fields.allSatisfy { isToday(lastReadByField[$0]) }
         }
 
-        func project(_ fields: Set<String>?) -> PreparedHealthHistory {
+        func project(
+            _ fields: Set<String>?, status: PreparedHealthHistory.Status? = nil, confirmed: Set<String>? = nil
+        ) -> PreparedHealthHistory {
             let selected = fields.map { fields in series.filter { fields.contains($0.key) } } ?? series
-            return PreparedHealthHistory(status: selected.isEmpty ? .empty : .available, series: selected)
+            let hasReadableData = selected.keys.contains { confirmed?.contains($0) != false }
+            return PreparedHealthHistory(status: status ?? (hasReadableData ? .available : .empty),
+                                         series: selected, lastReadByField: lastReadByField, confirmedFields: confirmed)
+        }
+
+        mutating func reconcile(_ batch: HealthReadBatch, scope: HealthReadScope, readAt: Date) -> PreparedHealthHistory {
+            var incoming: [String: [ObservationKey: HealthObservation]] = [:]
+            for observation in batch.observations where !batch.deletedRecords.contains(observation.record) {
+                guard scope.contributor == nil || observation.contributor.id == scope.contributor,
+                      scope.fields?.contains(observation.variable) != false else { continue }
+                let key = ObservationKey(record: observation.record, component: observation.component)
+                incoming[observation.variable, default: [:]][key] = observation
+            }
+            var confirmed = Set(incoming.keys)
+            if !batch.deletedRecords.isEmpty {
+                for field in Array(series.keys) {
+                    guard let prior = series[field] else { continue }
+                    let retained = prior.filter { !batch.deletedRecords.contains($0.record) }
+                    guard retained.count != prior.count else { continue }
+                    series[field] = retained.isEmpty ? nil : retained
+                    if retained.isEmpty, scope.fields?.contains(field) != false {
+                        confirmed.insert(field)
+                    }
+                }
+            }
+            for (field, measurements) in incoming {
+                series[field] = measurements.values.sorted { lhs, rhs in
+                    if lhs.start != rhs.start { return lhs.start < rhs.start }
+                    if lhs.end != rhs.end { return lhs.end < rhs.end }
+                    if lhs.record != rhs.record { return lhs.record.uuidString < rhs.record.uuidString }
+                    return (lhs.component ?? "") < (rhs.component ?? "")
+                }
+            }
+            staleFields.formUnion(previouslyReadFields(in: scope).subtracting(confirmed))
+            staleFields.subtract(confirmed)
+            for field in confirmed { lastReadByField[field] = readAt }
+            let result = project(scope.fields, confirmed: confirmed)
+            if scope.fields == nil {
+                lastFullRead = confirmed.isEmpty ? nil : readAt
+                lastFullRefreshStatus = result.status
+            }
+            return result
+        }
+
+        mutating func recordFailure(_ failure: HealthReadFailure, for scope: HealthReadScope) {
+            staleFields.formUnion(previouslyReadFields(in: scope))
+            if scope.fields == nil {
+                lastFullRead = nil
+                lastFullRefreshStatus = .failed(failure)
+            }
+        }
+
+        private func previouslyReadFields(in scope: HealthReadScope) -> Set<String> {
+            let known = Set(lastReadByField.keys)
+            return scope.fields.map { known.intersection($0) } ?? known
         }
     }
 
@@ -105,11 +228,21 @@ public actor HealthHistory {
     }
 
     private let reader: any HealthHistoryReader
-    private var successful: [HealthReadScope: Snapshot] = [:]
+    private let storage: HealthImportStorage?
+    private let timeZone: TimeZone
+    private var snapshots: [HealthReadScope: Snapshot] = [:]
     private var inFlight: [HealthReadScope: ActiveRead] = [:]
 
     public init(reader: any HealthHistoryReader) {
         self.reader = reader
+        storage = nil
+        timeZone = .autoupdatingCurrent
+    }
+
+    init(reader: any HealthHistoryReader, storage: HealthImportStorage, timeZone: TimeZone) {
+        self.reader = reader
+        self.storage = storage
+        self.timeZone = timeZone
     }
 
     public func prepare(
@@ -119,7 +252,7 @@ public actor HealthHistory {
         var histories: [HealthReadScope: PreparedHealthHistory] = [:]
         for scope in scopes.sorted(by: { $0.sampleType < $1.sampleType }) {
             if Task.isCancelled { break }
-            histories[scope] = await prepare(scope, refresh: refresh)
+            histories[scope] = await prepare(scope, refresh: refresh, now: .now)
         }
         return histories
     }
@@ -127,55 +260,86 @@ public actor HealthHistory {
     public func cached(_ scopes: Set<HealthReadScope>) -> [HealthReadScope: PreparedHealthHistory] {
         var histories: [HealthReadScope: PreparedHealthHistory] = [:]
         for scope in scopes {
-            histories[scope] = successful[scope.allFields]?.project(scope.fields)
+            histories[scope] = cached(scope)
         }
         return histories
     }
 
-    private func prepare(_ scope: HealthReadScope, refresh: Bool) async -> PreparedHealthHistory {
+    func cached(_ scope: HealthReadScope) -> PreparedHealthHistory? {
+        (try? snapshot(for: scope.allFields))?.project(scope.fields)
+    }
+
+    func lastFullRefreshStatus(for scope: HealthReadScope) -> PreparedHealthHistory.Status? {
+        (try? snapshot(for: scope.allFields))?.lastFullRefreshStatus
+    }
+
+    func failedPreparation(_ scope: HealthReadScope, failure: HealthReadFailure) async -> PreparedHealthHistory {
+        while let active = inFlight[scope.allFields] { _ = await active.task.value }
+        do {
+            let previous = try snapshot(for: scope.allFields) ?? Snapshot()
+            return recordFailure(failure, scope: scope, previous: previous)
+        } catch {
+            return Snapshot().project(scope.fields, status: .failed(failure))
+        }
+    }
+
+    func prepare(_ scope: HealthReadScope, refresh: Bool, now: Date) async -> PreparedHealthHistory {
         let family = scope.allFields
         while let running = inFlight[family] {
             let result = await running.task.value
             if running.scope == scope { return result }
         }
-        if !refresh, let previous = successful[family], previous.contains(scope) {
+        let previous: Snapshot
+        do {
+            previous = try snapshot(for: family) ?? Snapshot()
+        } catch {
+            return Snapshot().project(scope.fields, status: .failed(.storageFailed))
+        }
+        if !refresh, previous.isCurrent(scope, now: now, timeZone: timeZone) {
             return previous.project(scope.fields)
         }
 
         let task = Task {
-            let result: PreparedHealthHistory
+            defer { inFlight[family] = nil }
             do {
-                let observations = try await reader.read(scope)
-                let grouped = Dictionary(grouping: observations, by: \.variable)
-                let series = grouped.mapValues { $0.sorted { $0.start < $1.start } }
-                result = recordSuccessfulRead(series, scope: scope)
+                let batch = try await reader.read(scope)
+                var updated = previous
+                let result = updated.reconcile(batch, scope: scope, readAt: now)
+                try save(updated, for: family)
+                return result
             } catch {
-                result = PreparedHealthHistory(
-                    status: .failed(error as? HealthReadFailure ?? .queryFailed),
-                    series: successful[family]?.project(scope.fields).series ?? [:]
-                )
+                return recordFailure(error as? HealthReadFailure ?? .queryFailed, scope: scope, previous: previous)
             }
-            inFlight[family] = nil
-            return result
         }
         inFlight[family] = ActiveRead(scope: scope, task: task)
         return await task.value
     }
 
-    private func recordSuccessfulRead(
-        _ series: [String: [HealthObservation]], scope: HealthReadScope
-    ) -> PreparedHealthHistory {
-        let snapshot: Snapshot
-        if let fields = scope.fields, var previous = successful[scope.allFields] {
-            for field in fields {
-                previous.series[field] = series[field]
-            }
-            previous.coveredFields?.formUnion(fields)
-            snapshot = previous
-        } else {
-            snapshot = Snapshot(series: series, coveredFields: scope.fields)
-        }
-        successful[scope.allFields] = snapshot
-        return snapshot.project(scope.fields)
+    private func snapshot(for family: HealthReadScope) throws -> Snapshot? {
+        if let snapshot = snapshots[family] { return snapshot }
+        let snapshot = try storage?.load(Snapshot.self, category: family.sampleType, file: historyFile(for: family),
+                                         recoveringInvalidData: true)
+        snapshots[family] = snapshot
+        return snapshot
+    }
+
+    private func save(_ snapshot: Snapshot, for family: HealthReadScope) throws {
+        try storage?.save(snapshot, category: family.sampleType, file: historyFile(for: family))
+        snapshots[family] = snapshot
+    }
+
+    private func recordFailure(_ failure: HealthReadFailure, scope: HealthReadScope, previous: Snapshot) -> PreparedHealthHistory {
+        var stale = previous
+        stale.recordFailure(failure, for: scope)
+        try? save(stale, for: scope.allFields)
+        snapshots[scope.allFields] = stale
+        return stale.project(scope.fields, status: .failed(failure))
+    }
+
+    private func historyFile(for family: HealthReadScope) -> String {
+        let encoded = family.contributor.map {
+            Data($0.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_")
+        } ?? "all"
+        return "history-\(encoded).json"
     }
 }

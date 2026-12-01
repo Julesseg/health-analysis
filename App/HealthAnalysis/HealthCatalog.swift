@@ -49,6 +49,7 @@ struct HealthSampleFamily: Sendable {
     let category: AppleHealthCategory
     var fields: [HealthSampleField]
     var additionalReadTypes: Set<HKObjectType> = []
+    var sourceName: String? = nil
 
     func id(for field: HealthSampleField) -> String {
         field.key.isEmpty ? type.identifier : "\(type.identifier)/\(field.key)"
@@ -72,7 +73,8 @@ struct HealthCatalog: Sendable {
                 (
                     ImportedHealthVariable(
                         identifier: family.id(for: field), sampleType: family.type.identifier,
-                        name: field.name, unit: field.unit, dailySummary: field.dailySummary
+                        name: field.name, unit: field.unit, dailySummary: field.dailySummary,
+                        categoryName: family.sourceName ?? family.fields.first?.name
                     ),
                     family.additionalReadTypes.union([field.readType ?? family.type])
                 )

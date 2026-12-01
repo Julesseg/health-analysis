@@ -46,7 +46,8 @@ struct HealthSampleField: Sendable {
 
 struct HealthSampleFamily: Sendable {
     let type: HKSampleType
-    let fields: [HealthSampleField]
+    let category: AppleHealthCategory
+    var fields: [HealthSampleField]
     var additionalReadTypes: Set<HKObjectType> = []
 
     func id(for field: HealthSampleField) -> String {
@@ -59,6 +60,7 @@ struct HealthCatalog: Sendable {
     let variables: [ImportedHealthVariable]
     let families: [String: HealthSampleFamily]
     let readTypes: [String: Set<HKObjectType>]
+    let categories: [String: AppleHealthCategory]
 
     private init() {
         let families = HealthQuantityDefinition.all.map(Self.quantityFamily)
@@ -76,6 +78,9 @@ struct HealthCatalog: Sendable {
                 )
             }
         }
+        categories = Dictionary(uniqueKeysWithValues: families.flatMap { family in
+            family.fields.map { (family.id(for: $0), family.category) }
+        })
         variables = entries.map(\.0).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         readTypes = Dictionary(uniqueKeysWithValues: entries.map { ($0.0.identifier, $0.1) })
     }
@@ -85,7 +90,7 @@ struct HealthCatalog: Sendable {
         let field = HealthSampleField("", definition.name, definition.unit, definition.dailySummary) { (sample: HKQuantitySample) in
             healthQuantity(sample.quantity, unit: definition.unit, healthUnit: unit)
         }
-        return HealthSampleFamily(type: HKQuantityType(definition.identifier), fields: [field])
+        return HealthSampleFamily(type: HKQuantityType(definition.identifier), category: definition.category, fields: [field])
     }
 
     private static func categoryFamily(_ definition: HealthCategoryDefinition) -> HealthSampleFamily {
@@ -105,7 +110,7 @@ struct HealthCatalog: Sendable {
         default:
             break
         }
-        return HealthSampleFamily(type: HKCategoryType(definition.identifier), fields: fields)
+        return HealthSampleFamily(type: HKCategoryType(definition.identifier), category: definition.category, fields: fields)
     }
 
     private static func categoryDuration(

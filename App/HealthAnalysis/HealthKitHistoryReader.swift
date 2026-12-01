@@ -29,7 +29,7 @@ actor HealthKitHistoryReader: HealthHistoryReader {
         if let fields = scope.fields {
             let selected = family.fields.filter { fields.contains(family.id(for: $0)) }
             guard !selected.isEmpty else { return [] }
-            family = HealthSampleFamily(type: family.type, fields: selected)
+            family.fields = selected
         }
         do {
             if family.type.requiresPerObjectAuthorization() {

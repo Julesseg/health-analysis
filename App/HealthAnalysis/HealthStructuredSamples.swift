@@ -6,12 +6,12 @@ enum HealthStructuredSamples {
         workout, workoutRoute, bloodPressure, food, electrocardiogram, audiogram, stateOfMind, visionPrescription,
         assessment(HKSamplePredicate<HKGAD7Assessment>.gad7Assessment().sampleType, "GAD-7 score"),
         assessment(HKSamplePredicate<HKPHQ9Assessment>.phq9Assessment().sampleType, "PHQ-9 score"),
-        HealthSampleFamily(type: HKSeriesType.heartbeat(), fields: [
+        HealthSampleFamily(type: HKSeriesType.heartbeat(), category: .heart, fields: [
             HealthSampleField("", "Heartbeat interval", "ms", .mean) { (_: HKHeartbeatSeriesSample) in nil }
         ])
     ]
 
-    private static let workout = HealthSampleFamily(type: .workoutType(), fields: [
+    private static let workout = HealthSampleFamily(type: .workoutType(), category: .activity, fields: [
         HealthSampleField("duration", "Workout duration", "min", .sum) { (sample: HKWorkout) in
             .quantity(sample.duration / 60, unit: "min")
         },
@@ -48,7 +48,7 @@ enum HealthStructuredSamples {
     ] + workoutStatistics, additionalReadTypes: [.workoutType()])
 
     private static let workoutRoute = HealthSampleFamily(
-        type: HKSeriesType.workoutRoute(), fields: [
+        type: HKSeriesType.workoutRoute(), category: .activity, fields: [
             HealthSampleField("speed", "Workout route speed", "m/s", .mean) { (_: HKWorkoutRoute) in nil },
             HealthSampleField("altitude", "Workout route altitude", "m", .mean) { (_: HKWorkoutRoute) in nil }
         ], additionalReadTypes: [.workoutType()]
@@ -124,10 +124,12 @@ enum HealthStructuredSamples {
                 }
             }
         }
-        return HealthSampleFamily(type: HKCorrelationType(identifier), fields: fields)
+        return HealthSampleFamily(
+            type: HKCorrelationType(identifier), category: identifier == .food ? .nutrition : .heart, fields: fields
+        )
     }
 
-    private static let electrocardiogram = HealthSampleFamily(type: .electrocardiogramType(), fields: [
+    private static let electrocardiogram = HealthSampleFamily(type: .electrocardiogramType(), category: .heart, fields: [
         HealthSampleField("heart-rate", "ECG average heart rate", "count/min", .mean) { (sample: HKElectrocardiogram) in
             healthQuantity(sample.averageHeartRate, unit: "count/min")
         },
@@ -143,7 +145,7 @@ enum HealthStructuredSamples {
         }
     ])
 
-    private static let audiogram = HealthSampleFamily(type: .audiogramSampleType(), fields: [
+    private static let audiogram = HealthSampleFamily(type: .audiogramSampleType(), category: .hearing, fields: [
         audiogramField(side: .left, key: "left-air", name: "Left ear air conduction"),
         audiogramField(side: .right, key: "right-air", name: "Right ear air conduction")
     ])
@@ -169,7 +171,7 @@ enum HealthStructuredSamples {
         }
     }
 
-    private static let stateOfMind = HealthSampleFamily(type: .stateOfMindType(), fields: [
+    private static let stateOfMind = HealthSampleFamily(type: .stateOfMindType(), category: .mentalWellbeing, fields: [
         HealthSampleField("daily-mood", "Daily mood valence", "count", .mean) { (sample: HKStateOfMind) in
             sample.kind == .dailyMood ? .quantity(sample.valence, unit: "count") : nil
         },
@@ -199,14 +201,14 @@ enum HealthStructuredSamples {
     }
 
     private static func assessment(_ type: HKSampleType, _ name: String) -> HealthSampleFamily {
-        HealthSampleFamily(type: type, fields: [
+        HealthSampleFamily(type: type, category: .mentalWellbeing, fields: [
             HealthSampleField("", name, "count", .mean) { (sample: HKScoredAssessment) in
                 .quantity(Double(sample.score), unit: "count")
             }
         ])
     }
 
-    private static let visionPrescription = HealthSampleFamily(type: .visionPrescriptionType(), fields:
+    private static let visionPrescription = HealthSampleFamily(type: .visionPrescriptionType(), category: .otherData, fields:
         lensFields("glasses", "Glasses", "left", "left eye", lens: { ($0 as? HKGlassesPrescription)?.leftEye })
         + lensFields("glasses", "Glasses", "right", "right eye", lens: { ($0 as? HKGlassesPrescription)?.rightEye })
         + lensFields("contacts", "Contacts", "left", "left eye", lens: { ($0 as? HKContactsPrescription)?.leftEye })

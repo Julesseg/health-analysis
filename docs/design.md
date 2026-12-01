@@ -4,4 +4,4 @@ Analysis answers personal questions using read-only Apple Health measurements an
 
 The app reads history for requested analyses and on-demand discovery. A saved analysis tracks one configuration over all eligible history. Every saved analysis has a dedicated Refresh action.
 
-The [architecture decision](adr/0001-native-iphone-on-device-analysis.md) records the on-device boundary. The [data-source notes](data-sources.md) identify what still needs to be verified about the HRV bridge. The [evidence criteria](analysis-evidence.md) guide method selection and validation.
+The [architecture decision](adr/0001-native-iphone-on-device-analysis.md) records the on-device boundary. The [HealthKit inventory](healthkit-import.md) documents the available measurements and their import limits. The [evidence criteria](analysis-evidence.md) guide method selection and validation.

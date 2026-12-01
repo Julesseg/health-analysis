@@ -14,7 +14,7 @@ xcrun swiftc -swift-version 6 -target "$target" -emit-module -emit-library -modu
     Core/Sources/HealthAnalysisCore/*.swift -o "$build_dir/libHealthAnalysisCore.dylib"
 
 xcrun swiftc -swift-version 6 -target "$target" -I "$build_dir" -L "$build_dir" -lHealthAnalysisCore \
-    App/HealthAnalysis/Health{Catalog,CategoryValues,KitHistoryReader,SampleDefinitions,StructuredLabels,StructuredSamples}.swift \
+    App/HealthAnalysis/AppleHealthCategory.swift App/HealthAnalysis/Health{Catalog,CategoryValues,KitHistoryReader,SampleDefinitions,StructuredLabels,StructuredSamples}.swift \
     ci/healthkit-mapping-check.swift -o "$build_dir/check"
 
 DYLD_LIBRARY_PATH="$build_dir" "$build_dir/check" "$build_dir/identifiers"

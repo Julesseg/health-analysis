@@ -15,7 +15,7 @@ Use Apple Health and a personal daily log to explore associations on an iPhone 1
 - Both Inputs and Output have a search text field. Search the supported catalog and custom variables by name. Empty, sparse and previously unread categories remain selectable. Distinguish same-named custom and Health variables without displaying contributor names.
 - Analyze reads only the selected categories. The same scope applies to a saved analysis refresh. Fetch history on demand, reuse prepared measurements where appropriate, and reconcile additions, corrections and deletions. Duplicate reads must preserve identity. An empty read does not reveal whether access was denied. Failed reads, including on a locked phone, preserve successful prior data.
 - A dedicated Settings subpage lists Health categories. Select one source per category. On first need, prefer Health’s preferred contributor if available, otherwise choose the contributor with readings on the most distinct recent days. Preserve the choice until changed. Only Settings names contributors. Use that source throughout the full history, leave its gaps missing, and recompute affected analyses after a switch.
-- A custom variable and an imported category have independent identities and histories even if their names and units match. Verify the stored meaning of the user’s Garmin/Livity HRV on a suitable device before claiming support for that bridge.
+- A custom variable and an imported category have independent identities and histories even if their names and units match.
 
 ## Daily logging
 
@@ -60,4 +60,4 @@ Use Apple Health and a personal daily log to explore associations on an iPhone 1
 
 Drive portable behavior through the HealthAnalysisSession used by SwiftUI, with deterministic data at the Health boundary and a reopenable local store for durability. Use hand-checkable histories for date alignment, missing data, corrections, zeros and default provenance. Validate estimates and confidence on known and null associations, including correlated inputs, dependent observations and discovery selection. Use one lean native iPhone journey for meaningful wiring and accessibility checks. Measure responsiveness on a large history and verify HealthKit data semantics on a real device before making claims about personal records.
 
-The first version stores and processes data on-device. Daily log CSV is the supported exchange format. Full-app backup and restore, Apple Health writes, direct Garmin ingestion, a backend, device sync, medical recommendations and push notifications are outside scope.
+The first version stores and processes data on-device. Daily log CSV is the supported exchange format. Full-app backup and restore, Apple Health writes, direct ingestion from other apps or devices, a backend, device sync, medical recommendations and push notifications are outside scope.

@@ -52,7 +52,7 @@ public struct AnalysisHealthReport: Identifiable, Sendable {
 public struct NumericAnalysisResult: Sendable {
     public enum Issue: String, Encodable, Sendable {
         case invalidSelection, logUnavailable, unsupportedVariables
-        case healthReadFailed, insufficientObservations, inadequateVariation, indistinguishableInputs, cancelled
+        case healthReadFailed, insufficientObservations, inadequateVariation, sparseCounts, indistinguishableInputs, cancelled
     }
 
     public let inputs: [AnalysisVariable]
@@ -69,6 +69,7 @@ public struct NumericAnalysisResult: Sendable {
     public let health: [AnalysisHealthReport]
 
     public var minimumObservations: Int { NumericRegression.minimumObservations(inputCount: inputs.count) }
+    public var minimumCountVariationDays: Int { NumericRegression.minimumCountVariationDays }
 
     init(
         inputs: [AnalysisVariable], output: AnalysisVariable?, coverage: NumericAnalysisCoverage? = nil, effects: [NumericAnalysisEffect] = [],
@@ -205,7 +206,9 @@ actor NumericAnalysisWorker {
                       .init(slope: $0.estimate, lower95: $0.interval.lowerBound, upper95: $0.interval.upperBound)
                   } ?? [], chart: fit?.chart)
         }
-        switch NumericRegression.fit(rows: rows.map(\.inputs), output: rows.map(\.output), days: calendarDays, inputCount: inputs.count) {
+        let countColumns = Set(variables.indices.filter { variables[$0].isCount })
+        switch NumericRegression.fit(rows: rows.map(\.inputs), output: rows.map(\.output), days: calendarDays,
+                                     inputCount: inputs.count, countColumns: countColumns) {
         case .unavailable(let issue, let limitingColumn):
             return .init(inputs: inputs, output: output, coverage: coverage, issue: issue, health: healthReports,
                          export: export(confidence: .insufficient, issue: issue),

@@ -94,19 +94,25 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         guard let first = calendar.date(byAdding: .day, value: -1, to: start) else { return }
         let firstDay = LogDay(first, timeZone: calendar.timeZone)
         let variables = adjusted
-            ? [("Training load", "W"), ("Training duration", "min"), ("Training effort", "reps"), ("Training sum", "W")]
+            ? [("Training load", "W"), ("Training duration", "min"), ("Training sum", "W")]
             : [("Caffeine", "mg")]
         let ids = variables.compactMap { name, unit in
             try? session.createQuantity(name: name, unit: unit, defaultText: "0", effectiveDay: firstDay).id
         }
         guard ids.count == variables.count else { return }
+        let countIDs = adjusted ? [("Training effort", "reps"), ("Rare episodes", "episodes")].compactMap { name, unit in
+            try? session.createLogVariable(name: name, kind: .count(unit: unit), startDay: firstDay).id
+        } : []
         for index in 0..<Self.numericDays(for: count) {
             guard let date = calendar.date(byAdding: .day, value: index, to: first) else { continue }
             let day = LogDay(date, timeZone: calendar.timeZone)
             let (load, duration, effort) = Self.training(on: index)
-            let values = adjusted ? [load, duration, effort, load + duration] : [Self.caffeine(on: index)]
+            let values = adjusted ? [load, duration, load + duration] : [Self.caffeine(on: index)]
             for (id, value) in zip(ids, values) {
                 session.editQuantity(id, on: day, text: String(value))
+            }
+            for (id, value) in zip(countIDs, [effort, index < 3 ? 1 : 0]) {
+                session.editCount(id, on: day, text: String(value))
             }
         }
     }

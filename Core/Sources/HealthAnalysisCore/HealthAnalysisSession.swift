@@ -476,9 +476,10 @@ extension HealthAnalysisSession {
     public var customAnalysisVariables: [AnalysisVariable] {
         quantities.map { AnalysisVariable(id: .log($0.id), name: $0.name, unit: $0.unit) }
             + logVariables.map { variable in
-                let unit: String?
-                if case .count(let label) = variable.kind { unit = label ?? "count" } else { unit = nil }
-                return AnalysisVariable(id: .log(variable.id), name: variable.name, unit: unit)
+                if case .count(let unit) = variable.kind {
+                    return AnalysisVariable(id: .log(variable.id), name: variable.name, unit: unit ?? "count", isCount: true)
+                }
+                return AnalysisVariable(id: .log(variable.id), name: variable.name)
             }
     }
 }

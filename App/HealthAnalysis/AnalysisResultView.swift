@@ -45,6 +45,9 @@ struct AnalysisResultView: View {
                     } else if issue == .inadequateVariation {
                         Text("Choose a variable that changes across the aligned dates.")
                             .foregroundStyle(.secondary)
+                    } else if issue == .sparseCounts {
+                        Text("Need at least \(result.minimumCountVariationDays) aligned days with a value other than the most common count. Recorded zeros count. Missing days don’t.")
+                            .foregroundStyle(.secondary)
                     }
                 }
                 if !result.inputs.isEmpty {
@@ -96,6 +99,9 @@ struct AnalysisResultView: View {
                 } header: {
                     Text("Estimated associations")
                 } footer: {
+                    if output.isCount {
+                        Text("The estimates describe best-fit differences in daily counts, not predictions for individual days.")
+                    }
                     if result.inputs.count > 1 {
                         Text("Each estimate accounts for the other selected inputs. Associations do not establish cause.")
                     } else {
@@ -240,8 +246,13 @@ struct AnalysisResultView: View {
     }
 
     private func issueMessage(_ issue: NumericAnalysisResult.Issue) -> LocalizedStringKey {
-        if issue == .inadequateVariation, let variable = result.limitingVariable {
-            return "\(variableLabel(variable)) doesn’t vary enough across the aligned dates."
+        if let variable = result.limitingVariable {
+            if issue == .inadequateVariation {
+                return "\(variableLabel(variable)) doesn’t vary enough across the aligned dates."
+            }
+            if issue == .sparseCounts {
+                return "Too little count variation in \(variableLabel(variable))."
+            }
         }
         return issue.message
     }
@@ -283,6 +294,7 @@ private extension NumericAnalysisResult.Issue {
         case .healthReadFailed: "Couldn’t read the selected Apple Health measurements."
         case .insufficientObservations: "There aren’t enough aligned observations to estimate an association."
         case .inadequateVariation: "At least one selected variable doesn’t vary enough across the aligned dates."
+        case .sparseCounts: "At least one count is too sparse to estimate an association."
         case .indistinguishableInputs: "The selected Inputs vary too closely together to distinguish their associations."
         case .cancelled: "The analysis didn’t finish. Run it again to retry."
         }

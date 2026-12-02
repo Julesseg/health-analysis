@@ -28,22 +28,19 @@ struct NumericAnalysisTests {
         #expect(result.coverage?.gapDays == 1)
         #expect(result.coverage?.daysWithConfirmedDefaults == 1)
         let data = try #require(result.export).jsonData()
-        let report = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let rows = try #require(report["rows"] as? [[String: Any]])
-        #expect(rows.count == 339)
-        let chart = try #require(report["chart"] as? [String: [[String: Double]]])
-        #expect(chart["observed"]?.count == 300)
-        #expect(rows[10]["inputDay"] as? [String: Int] == ["year": 2024, "month": 1, "day": 11])
-        #expect(rows[10]["outputDay"] as? [String: Int] == ["year": 2024, "month": 1, "day": 12])
-        #expect(rows[10]["inputs"] as? [Double] == [500])
-        #expect(rows[10]["output"] as? Double == 105)
-        #expect(rows[10]["usesConfirmedDefault"] as? Bool == true)
-        #expect(report["confidence"] as? String == result.confidence.rawValue)
-        let evidence = try #require(report["evidence"] as? [String: Double])
-        #expect(evidence["coverageFraction"] == 339.0 / 340)
-        let estimates = try #require(report["estimatesInInputOrder"] as? [[String: Double]])
-        #expect(estimates.first?["slope"] == result.effects.first?.estimate)
+        let report = try JSONDecoder().decode(ExportedReport.self, from: data)
+        #expect(report.rows.count == 339)
+        #expect(report.chart["observed"]?.count == 300)
+        let confirmedRow = report.rows[10]
+        #expect(confirmedRow.inputDay == day(10))
+        #expect(confirmedRow.outputDay == day(11))
+        #expect(confirmedRow.inputs == [500])
+        #expect(confirmedRow.output == 105)
+        #expect(confirmedRow.usesConfirmedDefault)
+        #expect(report.confidence == result.confidence.rawValue)
+        #expect(report.evidence["coverageFraction"] == 339.0 / 340)
         let effect = try #require(result.effects.first)
+        #expect(report.estimatesInInputOrder.first?["slope"] == effect.estimate)
         #expect(abs(effect.estimate - 0.1) < 1e-10)
         #expect(effect.input.unit == "mg")
         #expect(result.output?.unit == "count/min")
@@ -241,6 +238,22 @@ struct NumericAnalysisTests {
         HealthObservation(variable: "resting", record: record, start: date(offset), end: date(offset),
                           contributor: NumericHistory.source, value: .quantity(value, unit: "count/min"))
     }
+}
+
+private struct ExportedReport: Decodable {
+    struct Row: Decodable {
+        let inputDay: LogDay
+        let outputDay: LogDay
+        let inputs: [Double]
+        let output: Double
+        let usesConfirmedDefault: Bool
+    }
+
+    let rows: [Row]
+    let chart: [String: [[String: Double]]]
+    let confidence: String
+    let evidence: [String: Double]
+    let estimatesInInputOrder: [[String: Double]]
 }
 
 private actor NumericHistory: HealthHistoryReader {

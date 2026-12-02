@@ -154,6 +154,9 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertTrue(app.tabBars.buttons["Analysis"].wait(for: \.isHittable, toEqual: true, timeout: 3))
         app.tabBars.buttons["Analysis"].tap()
         XCTAssertTrue(progress.exists)
+        let resumeRead = app.buttons["resume-fixture-read"]
+        XCTAssertTrue(resumeRead.isHittable)
+        resumeRead.tap()
 
         let effect = app.staticTexts["analysis-effect"]
         XCTAssertTrue(effect.waitForExistence(timeout: 20))
@@ -212,8 +215,8 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertTrue(app.buttons["analysis-output"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["analysis-output"].label.contains("None selected"))
         let timing = XCTAttachment(string: """
-            100,000 fixture samples across 100 aligned days. The initial read has an 18-second async hold so
-            the test can assert that the Log edit finished during the request. Timings include XCTest automation.
+            100,000 fixture samples across 100 aligned days. The test releases the read after checking the Log edit
+            and progress on return to Analysis. Timings include XCTest automation.
             Analyze tap to Log reachable: \(started.duration(to: logReachable)).
             Log reachable through selecting a day and editing Caffeine: \(logReachable.duration(to: logEdited)).
             Analyze through return to visible result: \(started.duration(to: finished)).

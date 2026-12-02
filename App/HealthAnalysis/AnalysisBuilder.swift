@@ -44,6 +44,12 @@ struct AnalysisBuilder: View {
 
             if let phase {
                 AnalysisProgress(phase: phase)
+                #if DEBUG
+                if phase == .reading, let fixture = AnalysisHealthFixture.configured, fixture.holdsReadForProgress {
+                    Button("Resume fixture read") { Task { await fixture.releaseInitialRead() } }
+                        .accessibilityIdentifier("resume-fixture-read")
+                }
+                #endif
             }
         }
         .navigationTitle("New Analysis")

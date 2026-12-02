@@ -11,10 +11,11 @@ actor AnalysisHealthFixture: HealthHistoryReader {
     private let watch = HealthContributor(id: "fixture.watch", name: "Fixture watch")
     private let phone = HealthContributor(id: "fixture.phone", name: "Fixture phone")
     private var authorizedTypes = Set<String>()
-    private let holdsReadForProgress: Bool
+    nonisolated let holdsReadForProgress: Bool
+    private var initialReadReleased = false
     private var hasRead = false
 
-    static var configured: AnalysisHealthFixture? {
+    static let configured: AnalysisHealthFixture? = {
         guard let value = ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_HISTORY"],
               let count = Int(value), (0...200_000).contains(count) else { return nil }
         let numeric = ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"]
@@ -25,7 +26,7 @@ actor AnalysisHealthFixture: HealthHistoryReader {
             adjusted: numeric == "adjusted",
             holdsReadForProgress: ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_PENDING_READ"] == "1"
         )
-    }
+    }()
 
     init(count: Int, hasAlternateSource: Bool, numeric: Bool, adjusted: Bool, holdsReadForProgress: Bool) {
         self.count = count
@@ -38,6 +39,10 @@ actor AnalysisHealthFixture: HealthHistoryReader {
 
     func authorize(_ variables: Set<String>) async throws {
         authorizedTypes.formUnion(variables)
+    }
+
+    func releaseInitialRead() {
+        initialReadReleased = true
     }
 
     func contributors(for sampleType: String, recentDays: DateInterval?, timeZone: TimeZone) async throws -> HealthContributorInventory {
@@ -53,10 +58,15 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         let identifier = HKQuantityTypeIdentifier.restingHeartRate.rawValue
         guard authorizedTypes.contains(scope.sampleType) else { throw HealthReadFailure.queryFailed }
         guard scope.sampleType == identifier else { return HealthReadBatch(observations: []) }
-        if holdsReadForProgress {
-            let delay: Duration = hasRead ? .seconds(5) : .seconds(18)
+        if holdsReadForProgress, hasRead {
+            try await Task.sleep(for: .seconds(5))
+        } else if holdsReadForProgress {
+            let deadline = ContinuousClock.now + .seconds(120)
+            while !initialReadReleased {
+                guard ContinuousClock.now < deadline else { throw HealthReadFailure.queryFailed }
+                try await Task.sleep(for: .milliseconds(50))
+            }
             hasRead = true
-            try await Task.sleep(for: delay)
         }
         let source = scope.contributor == phone.id ? phone : watch
         let count = source == phone ? 2 : count

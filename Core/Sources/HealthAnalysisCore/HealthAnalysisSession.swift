@@ -39,6 +39,9 @@ public struct HealthAnalysisSession {
     public private(set) var tab: Tab = .analysis
     public private(set) var logDay: LogDay
     private let healthImport: HealthImport?
+    private let numericAnalysis = NumericAnalysisWorker()
+    private let analysisTimeZone: TimeZone
+    private var logRevisions: [UUID: UUID] = [:]
     private let storeURL: URL
     private let quantityFormat: QuantityNumberFormat
     private var log: DailyLog?
@@ -56,6 +59,7 @@ public struct HealthAnalysisSession {
         healthReader: (any HealthHistoryReader)? = nil
     ) {
         self.storeURL = storeURL
+        analysisTimeZone = timeZone
         healthImport = healthReader.map { HealthImport(catalog: healthCatalog, reader: $0, logURL: storeURL, timeZone: timeZone) }
         logDay = LogDay(today, timeZone: timeZone)
         quantityFormat = QuantityNumberFormat(locale: locale)
@@ -96,7 +100,7 @@ public struct HealthAnalysisSession {
             id: UUID(), name: name, unit: unit, defaultValue: defaultValue, effectiveDay: effectiveDay, trackingStart: effectiveDay
         )
         updated.quantities.append(quantity)
-        try saveQuantitySettings(updated)
+        try saveQuantitySettings(updated, changed: quantity.id)
         return quantity
     }
 
@@ -134,7 +138,7 @@ public struct HealthAnalysisSession {
         if !excludedDays.isEmpty && !removeEntriesAfterEnd { throw .endDateWouldRemoveEntries(excludedDays.count) }
         updated.removeEntries(for: id, on: excludedDays)
         updated.quantities[index] = quantity
-        try saveQuantitySettings(updated)
+        try saveQuantitySettings(updated, changed: id)
         if removeEntriesAfterEnd, let endDay {
             drafts = drafts.filter { $0.key.variableID != id || $0.key.day <= endDay }
         }
@@ -145,7 +149,7 @@ public struct HealthAnalysisSession {
         updated.quantities.remove(at: index)
         let recordedDays = updated.recordedDays(for: id)
         updated.removeEntries(for: id, on: recordedDays)
-        try saveQuantitySettings(updated)
+        try saveQuantitySettings(updated, changed: id)
         drafts = drafts.filter { $0.key.variableID != id }
     }
 
@@ -161,9 +165,9 @@ public struct HealthAnalysisSession {
         return (name, unit)
     }
 
-    private mutating func saveQuantitySettings(_ updated: DailyLog) throws(QuantitySettingsError) {
+    private mutating func saveQuantitySettings(_ updated: DailyLog, changed id: UUID) throws(QuantitySettingsError) {
         do {
-            try persist(updated)
+            try persist(updated, changed: [id])
         } catch {
             throw .saveFailed
         }
@@ -203,7 +207,7 @@ public struct HealthAnalysisSession {
             if updated.entries[day]?[id] != value {
                 updated.entries[day, default: [:]][id] = value
                 updated.confirmedDays?[day]?[id] = nil
-                try persist(updated)
+                try persist(updated, changed: [id])
             }
             drafts[key] = Draft(content: .text(text), feedback: nil)
         } catch {
@@ -257,7 +261,7 @@ public struct HealthAnalysisSession {
             updated.typed?.confirmedDefaults[day, default: [:]].merge(review.typedDefaults) { existing, _ in existing }
         }
         do {
-            try persist(updated)
+            try persist(updated, changed: Array(review.assumedValues.keys) + Array(review.typedDefaults.keys))
             failedDayConfirmations.remove(day)
         } catch {
             failedDayConfirmations.insert(day)
@@ -286,9 +290,10 @@ public struct HealthAnalysisSession {
         return hasDefaults || logStatus(on: day) == .editsSaved ? review : nil
     }
 
-    private mutating func persist(_ updated: DailyLog) throws {
+    private mutating func persist(_ updated: DailyLog, changed: [UUID]) throws {
         try updated.save(to: storeURL)
         log = updated
+        for id in changed { logRevisions[id] = UUID() }
         failedDayConfirmations = failedDayConfirmations.filter { pendingDayReview(on: $0) != nil }
     }
 }
@@ -312,7 +317,7 @@ extension HealthAnalysisSession {
         var typed = log.typed ?? TypedLog()
         let variable = LogVariable(id: UUID(), name: name, kind: kind, startDay: startDay, defaultValue: defaultValue)
         typed.variables.append(variable)
-        try saveTypedSettings(typed)
+        try saveTypedSettings(typed, changed: variable.id)
         return variable
     }
 
@@ -332,14 +337,14 @@ extension HealthAnalysisSession {
         var defaults = variable.defaultChanges ?? [:]
         defaults[effectiveDay] = LogVariable.DefaultChange(value: value)
         typed.variables[index].defaultChanges = defaults
-        try saveTypedSettings(typed)
+        try saveTypedSettings(typed, changed: id)
     }
 
-    private mutating func saveTypedSettings(_ typed: TypedLog) throws(LogVariableSettingsError) {
+    private mutating func saveTypedSettings(_ typed: TypedLog, changed id: UUID) throws(LogVariableSettingsError) {
         guard var updated = log else { throw .saveFailed }
         updated.typed = typed
         do {
-            try persist(updated)
+            try persist(updated, changed: [id])
         } catch {
             throw .saveFailed
         }
@@ -421,7 +426,7 @@ extension HealthAnalysisSession {
                 if typed.entries[key.day]?.isEmpty == true { typed.entries[key.day] = nil }
                 typed.confirmedDefaults[key.day]?[key.variableID] = nil
                 updated.typed = typed
-                try persist(updated)
+                try persist(updated, changed: [key.variableID])
             }
             if case .text = draft {
                 drafts[key] = Draft(content: draft, feedback: nil)
@@ -470,6 +475,50 @@ extension HealthAnalysisSession {
 
     public var customAnalysisVariables: [AnalysisVariable] {
         quantities.map { AnalysisVariable(id: .log($0.id), name: $0.name, unit: $0.unit) }
-            + logVariables.map { AnalysisVariable(id: .log($0.id), name: $0.name) }
+            + logVariables.map { variable in
+                let unit: String?
+                if case .count(let label) = variable.kind { unit = label ?? "count" } else { unit = nil }
+                return AnalysisVariable(id: .log(variable.id), name: variable.name, unit: unit)
+            }
+    }
+}
+
+extension HealthAnalysisSession {
+    public func analysisLogRevisions(for selection: Set<AnalysisVariable.ID>) -> [UUID: UUID] {
+        var revisions: [UUID: UUID] = [:]
+        for case .log(let id) in selection { revisions[id] = logRevisions[id] }
+        return revisions
+    }
+
+    @MainActor
+    public func runNumericAnalysis(
+        inputs: Set<AnalysisVariable.ID>, output: AnalysisVariable.ID, refresh: Bool = false, now: Date = .now,
+        progress: (NumericAnalysisPhase) -> Void = { _ in }
+    ) async -> NumericAnalysisResult {
+        let catalog = customAnalysisVariables + healthAnalysisVariables
+        let inputVariables = catalog.filter { inputs.contains($0.id) }
+        let outputVariable = catalog.first { $0.id == output }
+        let selection = inputs.union([output])
+        if log == nil, selection.contains(where: { $0.logID != nil }) {
+            return .init(output: outputVariable, issue: .logUnavailable)
+        }
+        guard !inputs.isEmpty, !inputs.contains(output),
+              inputVariables.count == inputs.count, let outputVariable else {
+            return .init(output: outputVariable, issue: .invalidSelection)
+        }
+        guard outputVariable.unit != nil, inputVariables.allSatisfy({ $0.unit != nil }) else {
+            return .init(output: outputVariable, issue: .unsupportedVariables)
+        }
+        let timeZone = TimeZone(identifier: analysisTimeZone.identifier) ?? analysisTimeZone
+        let hasHealth = selection.contains { $0.logID == nil }
+        let health: [PreparedHealthVariable]
+        if hasHealth {
+            progress(.reading)
+            health = await prepareHealthHistory(inputs: inputs, output: output, refresh: refresh, now: now)
+        } else {
+            health = []
+        }
+        progress(.calculating)
+        return await numericAnalysis.run(inputs: inputVariables, output: outputVariable, log: log, health: health, timeZone: timeZone)
     }
 }

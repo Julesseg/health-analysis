@@ -1,6 +1,6 @@
 # Evidence for an analysis
 
-Every analysis must expose a confidence index using insufficient, low, moderate, and high evidence grades, with inspectable reasons. The grade summarizes evidence quality; the statistical method, grade criteria, and thresholds still need to be specified and validated.
+Every analysis must expose a confidence index using insufficient, low, moderate, and high evidence grades, with inspectable reasons. The grade summarizes evidence quality. The direct full-history numeric method and its grade criteria are documented below.
 
 ## Interpretation constraints
 
@@ -18,4 +18,31 @@ An on-demand Discover search compares many candidate relationships. Assessing a 
 - Selected inputs and whether the model can distinguish their associations.
 - Temporal dependence and, when screening discovery candidates, the scope of the search.
 
-The chosen grade labels do not determine numerical weights, evidence thresholds, or minimum sample counts. Those require a defined and validated analysis procedure.
+Other analysis methods need their own validated evidence criteria.
+
+## Full-history numeric method
+
+This method covers numeric quantities and counts. Choice, rating, and time-of-day variables stay searchable but are not given an arbitrary numeric encoding. No preset or special case is used for caffeine or resting heart rate.
+
+1. Put each eligible Health reading in the local calendar day of its end. For inputs only, an interval ending exactly at midnight belongs to the day that just closed. An interval is used whole, never divided or inferred from its duration. Aggregate each field according to its catalog definition (sum, mean, duration-weighted mean, or equivalent sound level). A duration-weighted series uses the arithmetic mean when a day contains only point measurements, and weights positive-duration measurements when they are present. Only finite measurements in the catalog unit are eligible.
+2. A Health output is shown on its end day and anchored at the earliest start of the readings included in that day's summary. Its input window is the complete local calendar day before the anchor's local day. A Log output uses the complete day it was recorded for, and both its inputs and output summarize that day. This conservative rule avoids assigning an untimed Log total to behavior before an earlier Health output. For an overnight Health record the input day is consequently based on when the record began, not the wake date. Calendar boundaries follow the analysis time zone and use local days rather than fixed 24-hour durations. Log keeps its stored civil date.
+3. For each output day, keep exactly one row if every input has an eligible value for its window. Explicit zero and confirmed defaults qualify. Untouched defaults, later behavior, unread history and unmatched days do not. Report the first and last aligned dates, aligned observation count, days with output, gaps between aligned dates, and the number of aligned days using a confirmed default.
+4. Fit ordinary least squares with an intercept, using centered and scaled columns and a reorthogonalized QR factorization. Each slope is in output units per one input unit with the other selected inputs held fixed. Require at least 30 aligned days and 8 rows per fitted parameter including the intercept. Reject effectively constant columns and coefficients that cannot be separated (variance inflation factor above 1,000 or rank deficiency). With one input, show observed days and a fitted line separately. Charts may omit points on large histories. Fitting never samples the aligned rows.
+5. Calculate score-based [Newey–West covariance](https://www.nber.org/papers/t0055) with Bartlett weights for actual calendar-day separations, not row distances. Missing days contribute no score. Residuals no larger than the floating-point roundoff bound on the normalized response are treated as zero, so an exact fit does not appear dependent due only to arithmetic error. For each coefficient use the widest of heteroskedasticity-only and two HAC estimates, with lags L and 2L where L = max(14, floor(4 × (n / 100)^(2/9))). Apply the degrees-of-freedom correction n / (n − p − 1) and the normal 1.96 multiplier to report an approximate 95% interval. This is a conservative sensitivity rule, not protection against arbitrary long dependence, nonstationarity or confounding.
+
+Evidence grades are application heuristics, not calibrated probabilities. Effective days is the lowest coefficient-level value of n divided by the ratio of robust to heteroskedasticity-only variance, rounded down and bounded to 1…n. Coverage is aligned days divided by the larger of days with output and calendar days between the first and last aligned dates, inclusive. Confirmed share is the fraction of aligned days relying on at least one confirmed default. Relative width is the largest interval half-width scaled to a one-standard-deviation input change and expressed in output standard deviations.
+
+| Grade | Effective days | Coverage | Confirmed share | Relative width |
+| --- | ---: | ---: | ---: | ---: |
+| High | ≥ 80 | ≥ 80% | ≤ 10% | ≤ 0.25 |
+| Moderate | ≥ 30 | ≥ 50% | ≤ 30% | ≤ 0.50 |
+| Low | Estimable but below the moderate cutoffs | | | |
+| Insufficient | No estimate | | | |
+
+Through the shared session, deterministic fixtures check an exact slope, adjusted slopes for correlated inputs, indistinguishable inputs, explicit zero, confirmed and untouched defaults, sparse and constant data, locked reads, cached history and corrected records. The dependent and near-zero intervals are checked against statsmodels OLS with finite-sample corrected robust covariance at lags 0, 14 and 28 on the same contiguous fixtures. Wider intervals on a persistent series and a supported small slope on a stable series are both expected. These checks do not establish calibration on arbitrary personal histories.
+
+## Inspecting a result
+
+Choose **Export analysis data** on the result screen to save or share a JSON file for the displayed run. It contains personal daily values and dates for the selected variables. Exporting a previous or stale result preserves the pairs originally analyzed.
+
+In format version 1, each chronological row gives the input day, output day, ordered input values, output value, and whether the row used a confirmed default. Civil dates contain year, month and day in the analysis time zone. The input definitions, row values and slope estimates use the same column order. The evidence object contains the four grade inputs and the maximum dependence lag. For a single-input fit, each observed chart point's zero-based id identifies its row in the full dataset.

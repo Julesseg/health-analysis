@@ -129,6 +129,7 @@ public struct PreparedHealthHistory: Sendable {
     public let series: [String: [HealthObservation]]
     let lastReadByField: [String: Date]
     var confirmedFields: Set<String>? = nil
+    var revisions: [String: UUID] = [:]
 
     func status(for field: String) -> Status {
         if case .failed = status { return status }
@@ -146,6 +147,7 @@ public actor HealthHistory {
     private struct Snapshot: Codable {
         var series: [String: [HealthObservation]] = [:]
         var lastReadByField: [String: Date] = [:]
+        var revisions: [String: UUID]?
         var staleFields: Set<String> = []
         var lastFullRead: Date?
         var lastFullRefreshStatus: PreparedHealthHistory.Status?
@@ -166,7 +168,7 @@ public actor HealthHistory {
             let selected = fields.map { fields in series.filter { fields.contains($0.key) } } ?? series
             let hasReadableData = selected.keys.contains { confirmed?.contains($0) != false }
             return PreparedHealthHistory(status: status ?? (hasReadableData ? .available : .empty),
-                                         series: selected, lastReadByField: lastReadByField, confirmedFields: confirmed)
+                                         series: selected, lastReadByField: lastReadByField, confirmedFields: confirmed, revisions: revisions ?? [:])
         }
 
         mutating func reconcile(_ batch: HealthReadBatch, scope: HealthReadScope, readAt: Date) -> PreparedHealthHistory {
@@ -184,17 +186,23 @@ public actor HealthHistory {
                     let retained = prior.filter { !batch.deletedRecords.contains($0.record) }
                     guard retained.count != prior.count else { continue }
                     series[field] = retained.isEmpty ? nil : retained
+                    revisions?[field] = retained.isEmpty ? nil : UUID()
                     if retained.isEmpty, scope.fields?.contains(field) != false {
                         confirmed.insert(field)
                     }
                 }
             }
             for (field, measurements) in incoming {
-                series[field] = measurements.values.sorted { lhs, rhs in
+                let updated = measurements.values.sorted { lhs, rhs in
                     if lhs.start != rhs.start { return lhs.start < rhs.start }
                     if lhs.end != rhs.end { return lhs.end < rhs.end }
                     if lhs.record != rhs.record { return lhs.record.uuidString < rhs.record.uuidString }
                     return (lhs.component ?? "") < (rhs.component ?? "")
+                }
+                if series[field] != updated {
+                    if revisions == nil { revisions = [:] }
+                    revisions?[field] = UUID()
+                    series[field] = updated
                 }
             }
             staleFields.formUnion(previouslyReadFields(in: scope).subtracting(confirmed))
@@ -317,8 +325,12 @@ public actor HealthHistory {
 
     private func snapshot(for family: HealthReadScope) throws -> Snapshot? {
         if let snapshot = snapshots[family] { return snapshot }
-        let snapshot = try storage?.load(Snapshot.self, category: family.sampleType, file: historyFile(for: family),
+        var snapshot = try storage?.load(Snapshot.self, category: family.sampleType, file: historyFile(for: family),
                                          recoveringInvalidData: true)
+        if let fields = snapshot?.series.keys {
+            if snapshot?.revisions == nil { snapshot?.revisions = [:] }
+            for field in fields where snapshot?.revisions?[field] == nil { snapshot?.revisions?[field] = UUID() }
+        }
         snapshots[family] = snapshot
         return snapshot
     }

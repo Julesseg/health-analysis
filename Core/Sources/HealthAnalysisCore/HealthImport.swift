@@ -43,6 +43,7 @@ public struct PreparedHealthVariable: Sendable, Identifiable {
     public let measurements: [HealthObservation]
     public let status: PreparedHealthHistory.Status
     public let lastSuccessfulRead: Date?
+    let revision: UUID?
 
     public var id: AnalysisVariable.ID { .health(variable.identifier) }
 
@@ -111,7 +112,8 @@ actor HealthImport {
             let status = history?.status(for: variable.identifier) ?? authorizationFailure.map(PreparedHealthHistory.Status.failed) ?? .empty
             return PreparedHealthVariable(
                 variable: variable, measurements: measurements,
-                status: status, lastSuccessfulRead: history?.lastReadByField[variable.identifier]
+                status: status, lastSuccessfulRead: history?.lastReadByField[variable.identifier],
+                revision: history?.revisions[variable.identifier]
             )
         }
     }

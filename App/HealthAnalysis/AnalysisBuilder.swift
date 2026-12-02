@@ -9,16 +9,22 @@ struct AnalysisBuilder: View {
         var id: Self { self }
     }
 
-    let session: HealthAnalysisSession
+    @Binding var session: HealthAnalysisSession
     @State private var inputs: Set<AnalysisVariable.ID> = []
     @State private var output: AnalysisVariable.ID?
     @State private var picker: PickerRole?
-    @State private var isPreparing = false
-    @State private var results: [PreparedHealthVariable]?
+    @State private var phase: NumericAnalysisPhase?
+    @State private var isRunning = false
+    @State private var showingResult = false
+    @State private var result: NumericAnalysisResult?
+    @State private var failedUpdate: [AnalysisHealthReport]?
+    @State private var resultLogRevisions: [UUID: UUID] = [:]
 
     private var variables: [AnalysisVariable] { session.healthAnalysisVariables + session.customAnalysisVariables }
     private var inputVariables: [AnalysisVariable] { variables.filter { inputs.contains($0.id) } }
     private var outputVariable: AnalysisVariable? { variables.first { $0.id == output } }
+    private var hasDistinctOutput: Bool { output.map { !inputs.contains($0) } ?? false }
+    private var canRun: Bool { !isRunning && !inputVariables.isEmpty && outputVariable != nil && hasDistinctOutput }
 
     var body: some View {
         Form {
@@ -26,33 +32,31 @@ struct AnalysisBuilder: View {
                 selectionButton(.inputs, value: inputVariables.map(\.name).joined(separator: ", "))
                 selectionButton(.output, value: outputVariable?.name ?? "")
             } footer: {
-                Text("You choose which Apple Health measurements to share. History is prepared on demand.")
-            }
-
-            Button(results == nil ? "Analyze" : "Refresh history", action: prepare)
-                .disabled(isPreparing || inputVariables.isEmpty || outputVariable == nil)
-
-            if isPreparing {
-                ProgressView("Preparing measurements…")
-            }
-            if let results {
-                Section("Apple Health history") {
-                    if results.isEmpty {
-                        Text("This analysis uses tracking variables from the Log.")
-                    }
-                    ForEach(results) { result in
-                        VStack(alignment: .leading) {
-                            Text(result.variable.name)
-                            Text(result.message)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Text("Analysis results will be available in a later build.")
-                        .foregroundStyle(.secondary)
+                if output != nil && !hasDistinctOutput {
+                    Text("Choose an Output that isn’t already an Input.")
+                } else {
+                    Text("You choose which Apple Health measurements to share. History is prepared on demand.")
                 }
+            }
+
+            Button("Analyze") { run(presentResult: true) }
+                .disabled(!canRun)
+
+            if let phase {
+                AnalysisProgress(phase: phase)
             }
         }
         .navigationTitle("New Analysis")
+        .navigationDestination(isPresented: $showingResult) {
+            if let result {
+                AnalysisResultView(
+                    result: result, failedUpdate: failedUpdate, phase: phase,
+                    isStale: resultLogRevisions != session.analysisLogRevisions(for: inputs.union(output.map { [$0] } ?? [])),
+                    canRun: canRun,
+                    run: { run(presentResult: false) }
+                )
+            }
+        }
         .sheet(item: $picker) { role in
             NavigationStack {
                 AnalysisVariablePicker(
@@ -81,7 +85,7 @@ struct AnalysisBuilder: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("analysis-\(role.rawValue.lowercased())")
-        .disabled(isPreparing)
+        .disabled(isRunning)
     }
 
     private func selection(for role: PickerRole) -> Binding<Set<AnalysisVariable.ID>> {
@@ -95,21 +99,33 @@ struct AnalysisBuilder: View {
             case .inputs: inputs = selection
             case .output: output = selection.first
             }
-            results = nil
+            result = nil
+            failedUpdate = nil
         }
     }
 
-    private func prepare() {
-        guard let outputVariable else { return }
+    private func run(presentResult: Bool) {
+        guard canRun, let outputVariable else { return }
         let selectedInputs = inputs
-        let refresh = results != nil
-        isPreparing = true
-        results = nil
+        let question = selectedInputs.union([outputVariable.id])
+        let snapshot = session
+        let revisions = snapshot.analysisLogRevisions(for: question)
+        let refresh = result != nil
+        isRunning = true
+        failedUpdate = nil
         Task {
-            results = await session.prepareHealthHistory(
-                inputs: selectedInputs, output: outputVariable.id, refresh: refresh
-            )
-            isPreparing = false
+            let update = await snapshot.runNumericAnalysis(inputs: selectedInputs, output: outputVariable.id, refresh: refresh) {
+                phase = $0
+            }
+            if update.issue == .healthReadFailed, let result, result.issue == nil {
+                failedUpdate = update.health
+            } else {
+                result = update
+                resultLogRevisions = revisions
+            }
+            phase = nil
+            if presentResult { showingResult = true }
+            isRunning = false
         }
     }
 }
@@ -127,15 +143,29 @@ private struct AnalysisVariablePicker: View {
         List {
             let matchingHealth = AnalysisVariable.matching(query, in: health)
             let matchingCustom = AnalysisVariable.matching(query, in: custom)
+            let selectedHealth = matchingHealth.filter { selection.contains($0.id) }
+            let selectedCustom = matchingCustom.filter { selection.contains($0.id) }
+            let availableHealth = matchingHealth.filter { !selection.contains($0.id) }
+            let availableCustom = matchingCustom.filter { !selection.contains($0.id) }
             if matchingHealth.isEmpty && matchingCustom.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
-            AppleHealthCategorySections(items: matchingHealth, category: healthCategory) { variable, category in
+            if !selectedHealth.isEmpty || !selectedCustom.isEmpty {
+                Section("Selected") {
+                    ForEach(selectedHealth) { variable in
+                        variableRow(variable, category: healthCategory(for: variable))
+                    }
+                    ForEach(selectedCustom) { variable in
+                        variableRow(variable)
+                    }
+                }
+            }
+            AppleHealthCategorySections(items: availableHealth, category: healthCategory) { variable, category in
                 variableRow(variable, category: category)
             }
-            if !matchingCustom.isEmpty {
+            if !availableCustom.isEmpty {
                 Section("Log") {
-                    ForEach(matchingCustom) { variable in
+                    ForEach(availableCustom) { variable in
                         variableRow(variable)
                     }
                 }
@@ -161,7 +191,7 @@ private struct AnalysisVariablePicker: View {
             if allowsMultiple {
                 if selected { selection.remove(variable.id) } else { selection.insert(variable.id) }
             } else {
-                selection = [variable.id]
+                selection = selected ? [] : [variable.id]
                 dismiss()
             }
         } label: {
@@ -191,26 +221,6 @@ private struct AnalysisVariablePicker: View {
         switch id {
         case .health(let identifier): "health-variable-\(identifier)"
         case .log(let uuid): "log-variable-\(uuid)"
-        }
-    }
-}
-
-private extension PreparedHealthVariable {
-    var message: LocalizedStringKey {
-        let count = measurements.count
-        return switch status {
-        case .failed(.locked):
-            count > 0 ? "\(count) cached measurements. Unlock your iPhone to refresh." : "Unlock your iPhone and try again."
-        case .failed(.unavailable):
-            count > 0 ? "\(count) cached measurements. Apple Health is unavailable." : "Apple Health is unavailable."
-        case .failed(.queryFailed):
-            count > 0 ? "\(count) cached measurements. Refresh failed." : "Couldn’t read this measurement."
-        case .failed(.storageFailed):
-            count > 0 ? "\(count) cached measurements. Couldn’t save refreshed history." : "Couldn’t open or save this history."
-        case .empty:
-            count > 0 ? "\(count) cached measurements. No readable measurements returned." : "No readable measurements"
-        case .available:
-            "\(count) measurements ready"
         }
     }
 }

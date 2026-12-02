@@ -4,6 +4,11 @@ public struct AnalysisVariable: Identifiable, Hashable, Sendable {
     public enum ID: Hashable, Sendable {
         case health(String)
         case log(UUID)
+
+        var logID: UUID? {
+            if case .log(let id) = self { return id }
+            return nil
+        }
     }
 
     public let id: ID

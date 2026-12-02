@@ -27,7 +27,7 @@ struct ContentView: View {
                         }
                         ToolbarItem(placement: .topBarTrailing) {
                             NavigationLink {
-                                AnalysisBuilder(session: session)
+                                AnalysisBuilder(session: $session)
                             } label: {
                                 Label("New Analysis", systemImage: "plus")
                             }

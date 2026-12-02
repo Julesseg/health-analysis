@@ -1,7 +1,7 @@
 import Foundation
 
-public struct LogVariable: Codable, Identifiable {
-    public enum Kind: Codable, Equatable {
+public struct LogVariable: Codable, Identifiable, Sendable {
+    public enum Kind: Codable, Equatable, Sendable {
         case count(unit: String?)
         case yesNo
         case rating([LogOption])
@@ -54,7 +54,7 @@ public struct LogVariable: Codable, Identifiable {
     let defaultValue: LogValue?
     var defaultChanges: [LogDay: DefaultChange]?
 
-    struct DefaultChange: Codable {
+    struct DefaultChange: Codable, Sendable {
         let value: LogValue?
     }
 
@@ -70,7 +70,7 @@ public struct LogVariable: Codable, Identifiable {
     }
 }
 
-public struct LogOption: Codable, Equatable, Identifiable {
+public struct LogOption: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public var label: String
 
@@ -80,7 +80,7 @@ public struct LogOption: Codable, Equatable, Identifiable {
     }
 }
 
-public enum LogValue: Codable, Equatable, Hashable {
+public enum LogValue: Codable, Equatable, Hashable, Sendable {
     case count(Int)
     case yesNo(Bool)
     case option(UUID)
@@ -106,7 +106,7 @@ public struct TypedLogField: Identifiable {
     public var id: UUID { variable.id }
 }
 
-struct TypedLog: Codable {
+struct TypedLog: Codable, Sendable {
     var variables: [LogVariable] = []
     var entries: [LogDay: [UUID: LogValue]] = [:]
     var confirmedDefaults: [LogDay: [UUID: LogValue]] = [:]

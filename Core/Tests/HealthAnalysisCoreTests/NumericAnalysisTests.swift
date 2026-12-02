@@ -1,0 +1,249 @@
+import Foundation
+import HealthAnalysisCore
+import Testing
+
+@MainActor
+struct NumericAnalysisTests {
+    @Test func alignsRecordedCaffeineWithTheNextDaysRestingHeartRate() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reader = NumericHistory()
+        let store = directory.appendingPathComponent("DailyLog.json")
+        var session = open(store, reader: reader)
+        let caffeine = try session.createQuantity(name: "Caffeine", unit: "mg", defaultText: "500", effectiveDay: day(0))
+        for index in 0..<40 where index != 10 && index != 11 {
+            session.editQuantity(caffeine.id, on: day(index), text: String(index % 5 * 10))
+        }
+        session.confirmDay(day(10))
+        await reader.replace((0..<40).map { index in
+            reading(index + 1, value: 55 + 0.1 * (index == 10 ? 500 : Double(index % 5 * 10)))
+        })
+
+        session = open(store, reader: reader)
+        let result = await session.runNumericAnalysis(inputs: [.log(caffeine.id)], output: .health("resting"))
+        #expect(await reader.requests == ["resting"])
+        #expect(result.coverage?.observations == 39)
+        #expect(result.coverage?.firstDay == day(1))
+        #expect(result.coverage?.lastDay == day(40))
+        #expect(result.coverage?.gapDays == 1)
+        #expect(result.coverage?.daysWithConfirmedDefaults == 1)
+        let effect = try #require(result.effects.first)
+        #expect(abs(effect.estimate - 0.1) < 1e-10)
+        #expect(effect.input.unit == "mg")
+        #expect(result.output?.unit == "count/min")
+    }
+
+    @Test func usesIntervalStartsForBehaviorAndDurationWeightsForOutput() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reader = NumericHistory()
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: reader)
+        let input = try session.createQuantity(name: "Exposure", unit: "mg", defaultText: "0", effectiveDay: day(0))
+        var history: [HealthObservation] = []
+        for index in 0..<40 {
+            let x = index % 5
+            session.editQuantity(input.id, on: day(index), text: String(x))
+            let aggregate = 50 + Double(x) * 0.1
+            for (endHour, value) in [(2, aggregate - 5 + Double(x)), (6, aggregate + (5 - Double(x)) / 2)] {
+                history.append(HealthObservation(
+                    variable: "resting", record: UUID(), start: date(index + 1, hour: 22), end: date(index + 2, hour: endHour),
+                    contributor: NumericHistory.source, value: .quantity(value, unit: "count/min")
+                ))
+            }
+        }
+        await reader.replace(history)
+
+        let result = await session.runNumericAnalysis(inputs: [.log(input.id)], output: .health("resting"))
+        #expect(result.coverage?.firstDay == day(2))
+        #expect(result.coverage?.lastDay == day(41))
+        #expect(result.coverage?.observations == 40)
+        let effect = try #require(result.effects.first)
+        #expect(abs(effect.estimate - 0.1) < 1e-10)
+    }
+
+    @Test func estimatesAdjustedAssociationsAndRejectsIndistinguishableInputs() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: NumericHistory())
+        let input = try session.createQuantity(name: "Intensity", unit: "W", defaultText: "0", effectiveDay: day(0))
+        let adjustment = try session.createLogVariable(name: "Repeats", kind: .count(unit: "reps"), startDay: day(0))
+        let duplicate = try session.createQuantity(name: "Copied intensity", unit: "W", defaultText: "0", effectiveDay: day(0))
+        let output = try session.createQuantity(name: "Duration", unit: "min", defaultText: "0", effectiveDay: day(0))
+        for index in 0..<72 {
+            let x = index % 8
+            let z = x + index / 8 % 3
+            session.editQuantity(input.id, on: day(index), text: String(x))
+            session.editCount(adjustment.id, on: day(index), text: String(z))
+            session.editQuantity(duplicate.id, on: day(index), text: String(x))
+            session.editQuantity(output.id, on: day(index), text: String(60 + 3 * x - 2 * z))
+        }
+
+        let fit = await session.runNumericAnalysis(inputs: [.log(input.id), .log(adjustment.id)], output: .log(output.id))
+        #expect(fit.coverage?.observations == 72)
+        #expect(fit.coverage?.firstDay == day(0))
+        #expect(fit.chart == nil)
+        let effects = Dictionary(uniqueKeysWithValues: fit.effects.map { ($0.id, $0) })
+        let intensity = try #require(effects[.log(input.id)])
+        let repeats = try #require(effects[.log(adjustment.id)])
+        #expect(abs(intensity.estimate - 3) < 1e-10)
+        #expect(abs(repeats.estimate + 2) < 1e-10)
+        #expect(repeats.input.unit == "reps")
+
+        let collinear = await session.runNumericAnalysis(inputs: [.log(input.id), .log(duplicate.id)], output: .log(output.id))
+        #expect(collinear.issue == .indistinguishableInputs)
+        #expect(collinear.confidence == .insufficient)
+        #expect(collinear.effects.isEmpty)
+    }
+
+    @Test func distinguishesAnUncertainEstimateFromAWellSupportedSmallAssociation() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reader = NumericHistory()
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: reader)
+        let input = try session.createQuantity(name: "Dose", unit: "mg", defaultText: "0", effectiveDay: day(0))
+        for index in 0..<160 {
+            session.editQuantity(input.id, on: day(index), text: index.isMultiple(of: 2) ? "-1" : "1")
+        }
+
+        func history(withResidual amplitude: Double, blockLength: Int) -> [HealthObservation] {
+            (0..<160).map { index in
+                let x = index.isMultiple(of: 2) ? -1.0 : 1.0
+                let block = (index / blockLength).isMultiple(of: 2) ? -1.0 : 1.0
+                return reading(index + 1, value: 60 + x * (0.005 + amplitude * block))
+            }
+        }
+
+        await reader.replace(history(withResidual: 1, blockLength: 40))
+        let dependent = await session.runNumericAnalysis(inputs: [.log(input.id)], output: .health("resting"))
+        let wide = try #require(dependent.effects.first)
+        #expect(abs(wide.estimate - 0.005) < 1e-10)
+        #expect(abs(wide.interval.lowerBound + 0.633167868079) < 1e-10)
+        #expect(abs(wide.interval.upperBound - 0.643167868079) < 1e-10)
+        #expect(wide.interval.contains(0))
+        #expect(dependent.confidence == .low)
+        #expect((dependent.effectiveDays ?? 160) < 80)
+
+        await reader.replace(history(withResidual: 0.0001, blockLength: 2))
+        let precise = await session.runNumericAnalysis(inputs: [.log(input.id)], output: .health("resting"), refresh: true)
+        let narrow = try #require(precise.effects.first)
+        #expect(abs(narrow.estimate - 0.005) < 1e-10)
+        #expect(abs(narrow.interval.lowerBound - 0.00498440707732) < 1e-10)
+        #expect(abs(narrow.interval.upperBound - 0.00501559292286) < 1e-10)
+        #expect(precise.confidence == .high)
+        #expect(narrow.interval.upperBound - narrow.interval.lowerBound < wide.interval.upperBound - wide.interval.lowerBound)
+    }
+
+    @Test func reportsSparseConstantAndFailedReadsWithoutEstimatingFromStaleHealthRecords() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reader = NumericHistory()
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: reader)
+        let input = try session.createQuantity(name: "Exposure", unit: "mg", defaultText: "0", effectiveDay: day(0))
+        for index in 0..<36 {
+            session.editQuantity(input.id, on: day(index), text: String(index % 6))
+        }
+        let inputs: Set<AnalysisVariable.ID> = [.log(input.id)]
+        await reader.replace([reading(1, value: 60), reading(3, value: 65)])
+        let sparse = await session.runNumericAnalysis(inputs: inputs, output: .health("resting"))
+        #expect(sparse.issue == .insufficientObservations)
+        #expect(sparse.coverage?.observations == 2)
+        #expect(sparse.coverage?.gapDays == 1)
+        #expect(sparse.confidence == .insufficient)
+
+        await reader.replace((1...36).map { reading($0, value: 60) })
+        let constant = await session.runNumericAnalysis(inputs: inputs, output: .health("resting"), refresh: true)
+        #expect(constant.issue == .inadequateVariation)
+        #expect(constant.coverage?.observations == 36)
+
+        await reader.fail(with: .locked)
+        let locked = await session.runNumericAnalysis(inputs: inputs, output: .health("resting"), refresh: true)
+        #expect(locked.issue == .healthReadFailed)
+        #expect(locked.effects.isEmpty)
+        #expect(locked.coverage == nil)
+        #expect(locked.health.first?.status == .failed(.locked))
+        #expect(locked.health.first?.measurementCount == 36)
+    }
+
+    @Test func invalidatesOnlyTheCorrectedInputsAndReusesUnchangedHealthHistory() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reader = NumericHistory()
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: reader)
+        let input = try session.createQuantity(name: "Caffeine", unit: "mg", defaultText: "0", effectiveDay: day(0))
+        let unrelated = try session.createQuantity(name: "Water", unit: "ml", defaultText: "0", effectiveDay: day(0))
+        for index in 0..<100 {
+            session.editQuantity(input.id, on: day(index), text: String(index % 5 * 10))
+        }
+        var history = (0..<100).map { reading($0 + 1, value: 55 + Double($0 % 5 * 2)) }
+        await reader.replace(history)
+        let inputs: Set<AnalysisVariable.ID> = [.log(input.id)]
+        let originalRevisions = session.analysisLogRevisions(for: inputs)
+        let original = await session.runNumericAnalysis(inputs: inputs, output: .health("resting"))
+        let originalEffect = try #require(original.effects.first)
+        #expect(abs(originalEffect.estimate - 0.2) < 1e-10)
+
+        #expect(original.confidence == .high)
+
+        session.editQuantity(unrelated.id, on: day(0), text: "50")
+        session.editQuantity(input.id, on: day(0), text: "-")
+        #expect(session.analysisLogRevisions(for: inputs) == originalRevisions)
+        session.editQuantity(input.id, on: day(0), text: "40")
+        #expect(session.analysisLogRevisions(for: inputs) != originalRevisions)
+        let edited = await session.runNumericAnalysis(inputs: inputs, output: .health("resting"))
+        let editedEffect = try #require(edited.effects.first)
+        #expect(editedEffect.estimate < 0.197)
+        #expect(await reader.requests == ["resting"])
+
+        let first = history[0]
+        history[0] = reading(1, value: 63, record: first.record)
+        await reader.replace(history)
+        let corrected = await session.runNumericAnalysis(inputs: inputs, output: .health("resting"), refresh: true)
+        let correctedEffect = try #require(corrected.effects.first)
+        #expect(abs(correctedEffect.estimate - 0.2) < 1e-10)
+        #expect(await reader.requests == ["resting", "resting"])
+    }
+
+    private func open(_ store: URL, reader: NumericHistory) -> HealthAnalysisSession {
+        HealthAnalysisSession(
+            storeURL: store, timeZone: zone, locale: Locale(identifier: "en_US"),
+            healthCatalog: [
+                .init(identifier: "resting", sampleType: "resting", name: "Resting heart rate", unit: "count/min", dailySummary: .timeWeightedMean),
+                .init(identifier: "glucose", sampleType: "glucose", name: "Blood glucose", unit: "mg/dL", dailySummary: .mean)
+            ], healthReader: reader
+        )
+    }
+
+    private var zone: TimeZone { TimeZone(secondsFromGMT: 0)! }
+
+    private func date(_ offset: Int, hour: Int = 8) -> Date {
+        Date(timeIntervalSince1970: Double(1_704_067_200 + offset * 86_400 + hour * 3_600))
+    }
+
+    private func day(_ offset: Int) -> LogDay { LogDay(date(offset), timeZone: zone) }
+
+    private func reading(_ offset: Int, value: Double, record: UUID = UUID()) -> HealthObservation {
+        HealthObservation(variable: "resting", record: record, start: date(offset), end: date(offset),
+                          contributor: NumericHistory.source, value: .quantity(value, unit: "count/min"))
+    }
+}
+
+private actor NumericHistory: HealthHistoryReader {
+    static let source = HealthContributor(id: "watch", name: "Watch")
+    private(set) var requests: [String] = []
+    private var observations: [HealthObservation] = []
+    private var failure: HealthReadFailure?
+
+    func replace(_ values: [HealthObservation]) { observations = values }
+    func fail(with failure: HealthReadFailure?) { self.failure = failure }
+    func authorize(_ variables: Set<String>) async throws {}
+
+    func contributors(for sampleType: String, recentDays: DateInterval?, timeZone: TimeZone) async throws -> HealthContributorInventory {
+        .init(contributors: [.init(contributor: Self.source, recentDayCount: 1)])
+    }
+
+    func read(_ scope: HealthReadScope) async throws -> HealthReadBatch {
+        requests.append(scope.sampleType)
+        if let failure { throw failure }
+        return .init(observations: observations.filter { $0.variable == scope.sampleType })
+    }
+}

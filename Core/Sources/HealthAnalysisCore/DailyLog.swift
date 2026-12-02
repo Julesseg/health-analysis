@@ -1,6 +1,6 @@
 import Foundation
 
-public struct LogDay: Codable, Comparable, Hashable {
+public struct LogDay: Codable, Comparable, Hashable, Sendable {
     private let year: Int
     private let month: Int
     private let day: Int
@@ -25,7 +25,7 @@ public struct LogDay: Codable, Comparable, Hashable {
     }
 }
 
-public struct LogQuantity: Codable, Identifiable {
+public struct LogQuantity: Codable, Identifiable, Sendable {
     public let id: UUID
     public internal(set) var name: String
     public internal(set) var unit: String
@@ -104,7 +104,7 @@ public struct LogQuantityField: Identifiable {
     public var id: UUID { quantity.id }
 }
 
-struct DailyLog: Codable {
+struct DailyLog: Codable, Sendable {
     var quantities: [LogQuantity] = []
     var entries: [LogDay: [UUID: Decimal]] = [:]
     var confirmedDays: [LogDay: [UUID: Decimal]]?

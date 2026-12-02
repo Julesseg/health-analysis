@@ -1,0 +1,297 @@
+import Foundation
+
+public enum NumericAnalysisPhase: Sendable {
+    case reading, calculating
+}
+
+public enum AnalysisConfidence: String, Sendable {
+    case insufficient, low, moderate, high
+}
+
+public struct NumericAnalysisCoverage: Sendable {
+    public let firstDay: LogDay?
+    public let lastDay: LogDay?
+    public let observations: Int
+    public let outputDays: Int
+    public let gapDays: Int
+    public let daysWithConfirmedDefaults: Int
+}
+
+public struct NumericAnalysisEffect: Identifiable, Sendable {
+    public let input: AnalysisVariable
+    public let estimate: Double
+    public let interval: ClosedRange<Double>
+    public var id: AnalysisVariable.ID { input.id }
+}
+
+public struct NumericAnalysisChart: Sendable {
+    public struct Point: Identifiable, Sendable {
+        public let id: Int
+        public let input: Double
+        public let output: Double
+    }
+
+    public let observed: [Point]
+    public let fitted: [Point]
+}
+
+public struct AnalysisHealthReport: Identifiable, Sendable {
+    public let id: AnalysisVariable.ID
+    public let name: String
+    public let measurementCount: Int
+    public let status: PreparedHealthHistory.Status
+
+    init(_ prepared: PreparedHealthVariable) {
+        id = prepared.id
+        name = prepared.variable.name
+        measurementCount = prepared.measurements.count
+        status = prepared.status
+    }
+}
+
+public struct NumericAnalysisResult: Sendable {
+    public enum Issue: Equatable, Sendable {
+        case invalidSelection, logUnavailable, unsupportedVariables
+        case healthReadFailed, insufficientObservations, inadequateVariation, indistinguishableInputs, cancelled
+    }
+
+    public let output: AnalysisVariable?
+    public let coverage: NumericAnalysisCoverage?
+    public let effects: [NumericAnalysisEffect]
+    public let confidence: AnalysisConfidence
+    public let issue: Issue?
+    public let chart: NumericAnalysisChart?
+    public let effectiveDays: Int?
+    public let dependenceLag: Int?
+    public let health: [AnalysisHealthReport]
+
+    init(
+        output: AnalysisVariable?, coverage: NumericAnalysisCoverage? = nil, effects: [NumericAnalysisEffect] = [],
+        confidence: AnalysisConfidence = .insufficient, issue: Issue? = nil, chart: NumericAnalysisChart? = nil,
+        effectiveDays: Int? = nil, dependenceLag: Int? = nil, health: [AnalysisHealthReport] = []
+    ) {
+        self.output = output
+        self.coverage = coverage
+        self.effects = effects
+        self.confidence = confidence
+        self.issue = issue
+        self.chart = chart
+        self.effectiveDays = effectiveDays
+        self.dependenceLag = dependenceLag
+        self.health = health
+    }
+}
+
+actor NumericAnalysisWorker {
+    private struct DailyValue {
+        let value: Double
+        let behaviorDay: LogDay
+        var confirmedDefault = false
+    }
+
+    private struct Series {
+        var asInput: [LogDay: Double] = [:]
+        var asOutput: [LogDay: DailyValue] = [:]
+    }
+
+    private struct PreparedSeries {
+        let revision: UUID
+        let timeZone: TimeZone
+        let series: Series
+    }
+
+    private struct Summary {
+        var sum = 0.0
+        var count = 0
+        var weightedSum = 0.0
+        var weight = 0.0
+        var earliestStart = Date.distantFuture
+
+        mutating func add(_ value: Double, observation: HealthObservation, method: HealthDailySummary) {
+            earliestStart = min(earliestStart, observation.start)
+            count += 1
+            let duration = observation.end.timeIntervalSince(observation.start)
+            switch method {
+            case .timeWeightedMean:
+                if duration > 0 {
+                    weightedSum += value * duration
+                    weight += duration
+                }
+                sum += value
+            case .equivalentContinuousLevel:
+                let duration = duration > 0 ? duration : 1
+                weightedSum += pow(10, value / 10) * duration
+                weight += duration
+            case .sum, .mean, .events, .categories:
+                sum += value
+            }
+        }
+
+        func value(using method: HealthDailySummary) -> Double {
+            switch method {
+            case .sum: sum
+            case .timeWeightedMean: weight > 0 ? weightedSum / weight : sum / Double(count)
+            case .equivalentContinuousLevel: 10 * log10(weightedSum / weight)
+            case .mean, .events, .categories: sum / Double(count)
+            }
+        }
+    }
+
+    private var prepared: [AnalysisVariable.ID: PreparedSeries] = [:]
+
+    func run(
+        inputs: [AnalysisVariable], output: AnalysisVariable, log: DailyLog?, health: [PreparedHealthVariable], timeZone: TimeZone
+    ) -> NumericAnalysisResult {
+        guard !Task.isCancelled else { return .init(output: output, issue: .cancelled) }
+        let healthReports = health.map(AnalysisHealthReport.init)
+        guard !health.contains(where: { $0.failure != nil }) else {
+            return .init(output: output, issue: .healthReadFailed, health: healthReports)
+        }
+        let variables = inputs + [output]
+        let logSeries = summarizeLog(log, ids: Set(variables.compactMap(\.id.logID)))
+        var series: [AnalysisVariable.ID: Series] = [:]
+        for (id, values) in logSeries { series[.log(id)] = values }
+        for item in health where item.status == .available {
+            if Task.isCancelled { return .init(output: output, issue: .cancelled) }
+            if let cached = prepared[item.id], cached.revision == item.revision, cached.timeZone == timeZone {
+                series[item.id] = cached.series
+            } else {
+                let values = summarizeHealth(item, timeZone: timeZone)
+                if let revision = item.revision, !Task.isCancelled {
+                    prepared[item.id] = PreparedSeries(revision: revision, timeZone: timeZone, series: values)
+                }
+                series[item.id] = values
+            }
+        }
+        let outputSeries = series[output.id]?.asOutput ?? [:]
+        var dates: [LogDay] = []
+        var calendarDays: [Int] = []
+        var rows: [[Double]] = []
+        var values: [Double] = []
+        var withDefaults = 0
+        for day in outputSeries.keys.sorted() {
+            if Task.isCancelled { return .init(output: output, issue: .cancelled) }
+            guard let observed = outputSeries[day] else { continue }
+            var row: [Double] = []
+            var confirmed = observed.confirmedDefault
+            for input in inputs {
+                guard let inputSeries = series[input.id], let value = inputSeries.asInput[observed.behaviorDay] else { break }
+                row.append(value)
+                if inputSeries.asOutput[observed.behaviorDay]?.confirmedDefault == true { confirmed = true }
+            }
+            guard row.count == inputs.count else { continue }
+            dates.append(day)
+            calendarDays.append(day.calendarIndex)
+            rows.append(row)
+            values.append(observed.value)
+            if confirmed { withDefaults += 1 }
+        }
+        let count = rows.count
+        let span = (calendarDays.last ?? 0) - (calendarDays.first ?? 0) + (count > 0 ? 1 : 0)
+        let coverage = NumericAnalysisCoverage(
+            firstDay: dates.first, lastDay: dates.last, observations: count, outputDays: outputSeries.count,
+            gapDays: span - count, daysWithConfirmedDefaults: withDefaults
+        )
+        switch NumericRegression.fit(rows: rows, output: values, days: calendarDays, inputCount: inputs.count) {
+        case .unavailable(let issue):
+            return .init(output: output, coverage: coverage, issue: issue, health: healthReports)
+        case .estimated(let fit):
+            let overlap = Double(count) / Double(max(span, outputSeries.count))
+            let defaultShare = Double(withDefaults) / Double(count)
+            let confidence: AnalysisConfidence
+            switch (fit.effectiveDays, overlap, defaultShare, fit.relativeHalfWidth) {
+            case (80..., 0.80..., ...0.10, ...0.25): confidence = .high
+            case (30..., 0.50..., ...0.30, ...0.50): confidence = .moderate
+            default: confidence = .low
+            }
+            let effects = zip(inputs, fit.effects).map { input, effect in
+                NumericAnalysisEffect(input: input, estimate: effect.estimate, interval: effect.interval)
+            }
+            return .init(output: output, coverage: coverage, effects: effects, confidence: confidence,
+                         chart: fit.chart, effectiveDays: fit.effectiveDays, dependenceLag: fit.dependenceLag, health: healthReports)
+        }
+    }
+
+    private func summarizeLog(_ log: DailyLog?, ids: Set<UUID>) -> [UUID: Series] {
+        guard let log, !ids.isEmpty else { return [:] }
+        var result: [UUID: Series] = [:]
+        let quantities = Dictionary(uniqueKeysWithValues: log.quantities.filter { ids.contains($0.id) }.map { ($0.id, $0) })
+        let counts = Dictionary(uniqueKeysWithValues: (log.typed?.variables ?? []).compactMap { variable in
+            if ids.contains(variable.id), case .count = variable.kind { return (variable.id, variable.startDay) }
+            return nil
+        } as [(UUID, LogDay)])
+        func add(day: LogDay, id: UUID, value: Double, confirmed: Bool) {
+            guard value.isFinite else { return }
+            if confirmed, result[id]?.asOutput[day] != nil { return }
+            result[id, default: Series()].asInput[day] = value
+            result[id, default: Series()].asOutput[day] = DailyValue(value: value, behaviorDay: day, confirmedDefault: confirmed)
+        }
+        for (entries, confirmed) in [(log.entries, false), (log.confirmedDays ?? [:], true)] {
+            for (day, values) in entries {
+                if Task.isCancelled { return [:] }
+                for (id, value) in values where quantities[id]?.tracks(day) == true {
+                    add(day: day, id: id, value: NSDecimalNumber(decimal: value).doubleValue, confirmed: confirmed)
+                }
+            }
+        }
+        for (entries, confirmed) in [(log.typed?.entries ?? [:], false), (log.typed?.confirmedDefaults ?? [:], true)] {
+            for (day, values) in entries {
+                if Task.isCancelled { return [:] }
+                for (id, value) in values {
+                    if let start = counts[id], day >= start, case .count(let count) = value {
+                        add(day: day, id: id, value: Double(count), confirmed: confirmed)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private func summarizeHealth(_ item: PreparedHealthVariable, timeZone: TimeZone) -> Series {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        var inputBuckets: [LogDay: Summary] = [:]
+        var outputBuckets: [LogDay: Summary] = [:]
+        let method = item.variable.dailySummary
+        var lastDayStart: Date?
+        var nextDayStart: Date?
+        var lastDay: LogDay?
+        var previousDay: LogDay?
+        for observation in item.measurements {
+            if Task.isCancelled { return Series() }
+            guard case .quantity(let value, let unit) = observation.value, unit == item.variable.unit,
+                  value.isFinite, observation.end >= observation.start else { continue }
+            if lastDayStart.map({ observation.end < $0 }) != false || nextDayStart.map({ observation.end >= $0 }) != false {
+                let start = calendar.startOfDay(for: observation.end)
+                lastDayStart = start
+                nextDayStart = calendar.date(byAdding: .day, value: 1, to: start)
+                lastDay = LogDay(start, timeZone: timeZone)
+                previousDay = calendar.date(byAdding: .day, value: -1, to: start).map { LogDay($0, timeZone: timeZone) }
+            }
+            guard let outputDay = lastDay else { continue }
+            let inputDay = observation.start < observation.end && observation.end == lastDayStart ? previousDay ?? outputDay : outputDay
+            inputBuckets[inputDay, default: Summary()].add(value, observation: observation, method: method)
+            outputBuckets[outputDay, default: Summary()].add(value, observation: observation, method: method)
+        }
+        var result = Series()
+        for (day, summary) in inputBuckets {
+            let value = summary.value(using: method)
+            if value.isFinite { result.asInput[day] = value }
+        }
+        for (day, summary) in outputBuckets {
+            let value = summary.value(using: method)
+            let anchor = calendar.startOfDay(for: summary.earliestStart)
+            if value.isFinite, let previous = calendar.date(byAdding: .day, value: -1, to: anchor) {
+                result.asOutput[day] = DailyValue(value: value, behaviorDay: LogDay(previous, timeZone: timeZone))
+            }
+        }
+        return result
+    }
+}
+
+private extension LogDay {
+    var calendarIndex: Int {
+        let seconds = date(in: TimeZone(secondsFromGMT: 0)!).timeIntervalSince1970
+        return Int(floor(seconds / 86_400))
+    }
+}

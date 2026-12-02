@@ -16,13 +16,12 @@ struct HealthAnalysisApp: App {
         let reader: any HealthHistoryReader
         #if DEBUG
         if let fixture = AnalysisHealthFixture.configured {
-            reader = fixture
-        } else {
-            reader = HealthKitHistoryReader(catalog: catalog)
+            var session = HealthAnalysisSession(storeURL: storeURL, healthCatalog: catalog.variables, healthReader: fixture)
+            fixture.seedNumericLog(in: &session)
+            return session
         }
-        #else
-        reader = HealthKitHistoryReader(catalog: catalog)
         #endif
+        reader = HealthKitHistoryReader(catalog: catalog)
         return HealthAnalysisSession(storeURL: storeURL, healthCatalog: catalog.variables, healthReader: reader)
     }
 

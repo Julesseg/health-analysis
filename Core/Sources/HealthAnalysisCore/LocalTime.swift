@@ -1,4 +1,4 @@
-public struct LocalTime: RawRepresentable, Codable, Hashable {
+public struct LocalTime: RawRepresentable, Codable, Hashable, Sendable {
     public let rawValue: Int
 
     public var hour: Int { rawValue / 60 }

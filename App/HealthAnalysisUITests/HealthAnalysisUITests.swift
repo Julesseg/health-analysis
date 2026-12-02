@@ -150,6 +150,9 @@ final class HealthAnalysisUITests: XCTestCase {
         let effect = app.staticTexts["analysis-effect"]
         XCTAssertTrue(effect.waitForExistence(timeout: 20))
         let finished = ContinuousClock.now
+        let conclusion = app.staticTexts["analysis-conclusion"]
+        XCTAssertEqual(conclusion.label, "Positive linear association detected")
+        XCTAssertTrue(conclusion.isHittable)
         XCTAssertEqual(effect.label, "0.2 count/min per mg")
         XCTAssertTrue(app.staticTexts["analysis-stale"].exists)
         let confidence = app.descendants(matching: .any).matching(NSPredicate(

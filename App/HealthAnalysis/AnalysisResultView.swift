@@ -24,15 +24,28 @@ struct AnalysisResultView: View {
     var body: some View {
         List {
             Section {
+                ForEach(result.effects) { effect in
+                    VStack(alignment: .leading, spacing: 4) {
+                        if result.effects.count > 1 {
+                            Text(effect.input.name)
+                                .font(.subheadline)
+                        }
+                        Text(effect.conclusion)
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("analysis-conclusion")
+                    }
+                }
+                if let issue = result.issue {
+                    Text(issue.message)
+                        .font(.headline)
+                        .accessibilityIdentifier("analysis-issue")
+                }
                 if let output = result.output {
                     LabeledContent("Output", value: output.name)
                 }
                 LabeledContent("Confidence in estimate", value: result.confidence.label)
                     .accessibilityIdentifier("analysis-confidence")
-                if let issue = result.issue {
-                    Text(issue.message)
-                        .accessibilityIdentifier("analysis-issue")
-                }
                 if isStale {
                     Text("Log records changed. Run again to update this result.")
                         .accessibilityIdentifier("analysis-stale")
@@ -185,6 +198,14 @@ struct AnalysisResultView: View {
 
     private func number(_ value: Double) -> String {
         value.formatted(.number.locale(locale).precision(.significantDigits(1...4)))
+    }
+}
+
+private extension NumericAnalysisEffect {
+    var conclusion: LocalizedStringKey {
+        if interval.lowerBound > 0 { return "Positive linear association detected" }
+        if interval.upperBound < 0 { return "Negative linear association detected" }
+        return "No clear linear association detected"
     }
 }
 

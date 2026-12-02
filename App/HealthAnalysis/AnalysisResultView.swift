@@ -1,6 +1,7 @@
 import Charts
 import HealthAnalysisCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct AnalysisProgress: View {
     let phase: NumericAnalysisPhase
@@ -26,7 +27,7 @@ struct AnalysisResultView: View {
                 if let output = result.output {
                     LabeledContent("Output", value: output.name)
                 }
-                LabeledContent("Confidence", value: result.confidence.label)
+                LabeledContent("Confidence in estimate", value: result.confidence.label)
                     .accessibilityIdentifier("analysis-confidence")
                 if let issue = result.issue {
                     Text(issue.message)
@@ -55,6 +56,10 @@ struct AnalysisResultView: View {
                             Text("Approx. 95% interval: \(number(effect.interval.lowerBound)) to \(number(effect.interval.upperBound))")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                            if effect.interval.contains(0), effect.interval.lowerBound < effect.interval.upperBound {
+                                Text("The interval includes zero. The direction of this association is uncertain.")
+                                    .font(.subheadline)
+                            }
                         }
                         .accessibilityElement(children: .contain)
                     }
@@ -103,6 +108,7 @@ struct AnalysisResultView: View {
             if let days = result.effectiveDays, let lag = result.dependenceLag {
                 Section("About this confidence") {
                     LabeledContent("Effective days (estimate)", value: days.formatted())
+                    Text("A small or near-zero association can have high confidence when its estimate is precise.")
                     Text("The grade considers overlap, confirmed defaults, and interval width. Uncertainty accounts for dependence up to \(lag) calendar days.")
                         .foregroundStyle(.secondary)
                 }
@@ -117,6 +123,17 @@ struct AnalysisResultView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                }
+            }
+
+            if let export = result.export {
+                Section {
+                    ShareLink(item: AnalysisFile(export: export), preview: SharePreview("Analysis result")) {
+                        Label("Export analysis data", systemImage: "square.and.arrow.up")
+                    }
+                    .accessibilityIdentifier("analysis-export")
+                } footer: {
+                    Text("Includes the selected variables, paired dates and daily values, and the evidence behind this result.")
                 }
             }
         }
@@ -214,5 +231,15 @@ private extension AnalysisHealthReport {
         case .available:
             "\(count) measurements ready"
         }
+    }
+}
+private struct AnalysisFile: Transferable {
+    let export: NumericAnalysisExport
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .json) { file in
+            try file.export.jsonData()
+        }
+        .suggestedFileName("analysis-result.json")
     }
 }

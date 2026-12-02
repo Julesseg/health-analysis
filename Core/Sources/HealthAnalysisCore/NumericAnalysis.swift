@@ -4,11 +4,11 @@ public enum NumericAnalysisPhase: Sendable {
     case reading, calculating
 }
 
-public enum AnalysisConfidence: String, Sendable {
+public enum AnalysisConfidence: String, Encodable, Sendable {
     case insufficient, low, moderate, high
 }
 
-public struct NumericAnalysisCoverage: Sendable {
+public struct NumericAnalysisCoverage: Encodable, Sendable {
     public let firstDay: LogDay?
     public let lastDay: LogDay?
     public let observations: Int
@@ -24,8 +24,8 @@ public struct NumericAnalysisEffect: Identifiable, Sendable {
     public var id: AnalysisVariable.ID { input.id }
 }
 
-public struct NumericAnalysisChart: Sendable {
-    public struct Point: Identifiable, Sendable {
+public struct NumericAnalysisChart: Encodable, Sendable {
+    public struct Point: Identifiable, Encodable, Sendable {
         public let id: Int
         public let input: Double
         public let output: Double
@@ -50,7 +50,7 @@ public struct AnalysisHealthReport: Identifiable, Sendable {
 }
 
 public struct NumericAnalysisResult: Sendable {
-    public enum Issue: Equatable, Sendable {
+    public enum Issue: String, Encodable, Sendable {
         case invalidSelection, logUnavailable, unsupportedVariables
         case healthReadFailed, insufficientObservations, inadequateVariation, indistinguishableInputs, cancelled
     }
@@ -63,12 +63,14 @@ public struct NumericAnalysisResult: Sendable {
     public let chart: NumericAnalysisChart?
     public let effectiveDays: Int?
     public let dependenceLag: Int?
+    public let export: NumericAnalysisExport?
     public let health: [AnalysisHealthReport]
 
     init(
         output: AnalysisVariable?, coverage: NumericAnalysisCoverage? = nil, effects: [NumericAnalysisEffect] = [],
         confidence: AnalysisConfidence = .insufficient, issue: Issue? = nil, chart: NumericAnalysisChart? = nil,
-        effectiveDays: Int? = nil, dependenceLag: Int? = nil, health: [AnalysisHealthReport] = []
+        effectiveDays: Int? = nil, dependenceLag: Int? = nil, health: [AnalysisHealthReport] = [],
+        export: NumericAnalysisExport? = nil
     ) {
         self.output = output
         self.coverage = coverage
@@ -78,6 +80,7 @@ public struct NumericAnalysisResult: Sendable {
         self.chart = chart
         self.effectiveDays = effectiveDays
         self.dependenceLag = dependenceLag
+        self.export = export
         self.health = health
     }
 }
@@ -164,10 +167,7 @@ actor NumericAnalysisWorker {
             }
         }
         let outputSeries = series[output.id]?.asOutput ?? [:]
-        var dates: [LogDay] = []
-        var calendarDays: [Int] = []
-        var rows: [[Double]] = []
-        var values: [Double] = []
+        var rows: [NumericAnalysisExport.Row] = []
         var withDefaults = 0
         for day in outputSeries.keys.sorted() {
             if Task.isCancelled { return .init(output: output, issue: .cancelled) }
@@ -180,21 +180,29 @@ actor NumericAnalysisWorker {
                 if inputSeries.asOutput[observed.behaviorDay]?.confirmedDefault == true { confirmed = true }
             }
             guard row.count == inputs.count else { continue }
-            dates.append(day)
-            calendarDays.append(day.calendarIndex)
-            rows.append(row)
-            values.append(observed.value)
+            rows.append(.init(inputDay: observed.behaviorDay, outputDay: day, inputs: row,
+                              output: observed.value, usesConfirmedDefault: confirmed))
             if confirmed { withDefaults += 1 }
         }
         let count = rows.count
+        let calendarDays = rows.map { $0.outputDay.calendarIndex }
         let span = (calendarDays.last ?? 0) - (calendarDays.first ?? 0) + (count > 0 ? 1 : 0)
         let coverage = NumericAnalysisCoverage(
-            firstDay: dates.first, lastDay: dates.last, observations: count, outputDays: outputSeries.count,
+            firstDay: rows.first?.outputDay, lastDay: rows.last?.outputDay, observations: count, outputDays: outputSeries.count,
             gapDays: span - count, daysWithConfirmedDefaults: withDefaults
         )
-        switch NumericRegression.fit(rows: rows, output: values, days: calendarDays, inputCount: inputs.count) {
+        func export(confidence: AnalysisConfidence, issue: NumericAnalysisResult.Issue? = nil,
+                    evidence: NumericAnalysisExport.Evidence? = nil, fit: NumericRegression.Fit? = nil) -> NumericAnalysisExport {
+            .init(timeZone: timeZone.identifier, inputs: inputs.map(NumericAnalysisExport.Variable.init),
+                  output: .init(output), rows: rows, coverage: coverage, confidence: confidence, issue: issue,
+                  evidence: evidence, estimatesInInputOrder: fit?.effects.map {
+                      .init(slope: $0.estimate, lower95: $0.interval.lowerBound, upper95: $0.interval.upperBound)
+                  } ?? [], chart: fit?.chart)
+        }
+        switch NumericRegression.fit(rows: rows.map(\.inputs), output: rows.map(\.output), days: calendarDays, inputCount: inputs.count) {
         case .unavailable(let issue):
-            return .init(output: output, coverage: coverage, issue: issue, health: healthReports)
+            return .init(output: output, coverage: coverage, issue: issue, health: healthReports,
+                         export: export(confidence: .insufficient, issue: issue))
         case .estimated(let fit):
             let overlap = Double(count) / Double(max(span, outputSeries.count))
             let defaultShare = Double(withDefaults) / Double(count)
@@ -207,8 +215,13 @@ actor NumericAnalysisWorker {
             let effects = zip(inputs, fit.effects).map { input, effect in
                 NumericAnalysisEffect(input: input, estimate: effect.estimate, interval: effect.interval)
             }
+            let evidence = NumericAnalysisExport.Evidence(
+                effectiveDays: fit.effectiveDays, maximumLagDays: fit.dependenceLag, coverageFraction: overlap,
+                confirmedDefaultFraction: defaultShare, maximumStandardizedIntervalHalfWidth: fit.relativeHalfWidth
+            )
             return .init(output: output, coverage: coverage, effects: effects, confidence: confidence,
-                         chart: fit.chart, effectiveDays: fit.effectiveDays, dependenceLag: fit.dependenceLag, health: healthReports)
+                         chart: fit.chart, effectiveDays: fit.effectiveDays, dependenceLag: fit.dependenceLag, health: healthReports,
+                         export: export(confidence: confidence, evidence: evidence, fit: fit))
         }
     }
 

@@ -137,8 +137,8 @@ final class HealthAnalysisUITests: XCTestCase {
         let field = app.textFields["Caffeine (mg)"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "40")
-        field.tap()
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 2) + "0")
+        field.doubleTap()
+        field.typeText("0")
         XCTAssertEqual(app.buttons["logDay-2"].value as? String, "Edits saved")
         XCTAssertEqual(field.value as? String, "0")
         let logEdited = ContinuousClock.now
@@ -170,6 +170,10 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertTrue(effect.wait(for: \.label, toEqual: "0.1922 count/min per mg", timeout: 15))
         XCTAssertFalse(app.staticTexts["analysis-stale"].exists)
         capture("Updated Numeric Result", app)
+
+        let export = app.buttons["analysis-export"]
+        for _ in 0..<4 where !export.isHittable { app.swipeUp() }
+        XCTAssertTrue(export.isHittable)
 
         app.navigationBars["Analysis Result"].buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["analysis-inputs"].label.contains("Caffeine"))

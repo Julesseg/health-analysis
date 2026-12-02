@@ -40,3 +40,9 @@ Evidence grades are application heuristics, not calibrated probabilities. Effect
 | Insufficient | No estimate | | | |
 
 Through the shared session, deterministic fixtures check an exact slope, adjusted slopes for correlated inputs, indistinguishable inputs, explicit zero, confirmed and untouched defaults, sparse and constant data, locked reads, cached history and corrected records. The dependent and near-zero intervals are checked against statsmodels OLS with finite-sample corrected robust covariance at lags 0, 14 and 28 on the same contiguous fixtures. Wider intervals on a persistent series and a supported small slope on a stable series are both expected. These checks do not establish calibration on arbitrary personal histories.
+
+## Inspecting a result
+
+Choose **Export analysis data** on the result screen to save or share a JSON file for the displayed run. It contains personal daily values and dates for the selected variables. Exporting a previous or stale result preserves the pairs originally analyzed.
+
+In format version 1, each chronological row gives the input day, output day, ordered input values, output value, and whether the row used a confirmed default. Civil dates contain year, month and day in the analysis time zone. The input definitions, row values and slope estimates use the same column order. The evidence object contains the four grade inputs and the maximum dependence lag. For a single-input fit, each observed chart point's zero-based id identifies its row in the full dataset.

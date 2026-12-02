@@ -24,25 +24,39 @@ struct AnalysisResultView: View {
     var body: some View {
         List {
             Section {
-                ForEach(result.effects) { effect in
-                    VStack(alignment: .leading, spacing: 4) {
-                        if result.effects.count > 1 {
-                            Text(effect.input.name)
-                                .font(.subheadline)
-                        }
-                        Text(effect.conclusion)
-                            .font(.headline)
-                            .accessibilityAddTraits(.isHeader)
-                            .accessibilityIdentifier("analysis-conclusion")
-                    }
+                if result.inputs.count == 1, let effect = result.effects.first {
+                    Text(effect.conclusion)
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("analysis-conclusion")
                 }
                 if let issue = result.issue {
-                    Text(issue.message)
+                    Text(issueMessage(issue))
                         .font(.headline)
                         .accessibilityIdentifier("analysis-issue")
+                    if issue == .insufficientObservations {
+                        Text("Need at least \(result.minimumObservations) aligned observations with a value for every Input and the Output.")
+                            .foregroundStyle(.secondary)
+                        Text(result.health.isEmpty
+                             ? "Record more overlapping days in Log or choose fewer Inputs."
+                             : "Check Apple Health access and sources in Settings, or choose fewer Inputs.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else if issue == .inadequateVariation {
+                        Text("Choose a variable that changes across the aligned dates.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if !result.inputs.isEmpty {
+                    let names = result.inputs.map { variableLabel($0) }.formatted(.list(type: .and).locale(locale))
+                    LabeledContent("Inputs", value: names)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Inputs")
+                        .accessibilityValue(names)
+                        .accessibilityIdentifier("analysis-result-inputs")
                 }
                 if let output = result.output {
-                    LabeledContent("Output", value: output.name)
+                    LabeledContent("Output", value: variableLabel(output))
                 }
                 LabeledContent("Confidence in estimate", value: result.confidence.label)
                     .accessibilityIdentifier("analysis-confidence")
@@ -53,17 +67,20 @@ struct AnalysisResultView: View {
                 if failedUpdate != nil {
                     Text("Couldn’t update Apple Health. Showing the previous result.")
                 }
-                if let phase {
-                    AnalysisProgress(phase: phase)
-                }
             }
 
             if let output = result.output, !result.effects.isEmpty {
                 Section {
                     ForEach(result.effects) { effect in
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(effect.input.name)
+                            Text(variableLabel(effect.input))
                                 .font(.headline)
+                                .accessibilityAddTraits(.isHeader)
+                            if result.inputs.count > 1 {
+                                Text(effect.conclusion)
+                                    .font(.subheadline)
+                                    .accessibilityIdentifier("analysis-conclusion")
+                            }
                             Text("\(number(effect.estimate)) \(output.unit ?? "") per \(effect.input.unit ?? "")")
                                 .accessibilityIdentifier("analysis-effect")
                             Text("Approx. 95% interval: \(number(effect.interval.lowerBound)) to \(number(effect.interval.upperBound))")
@@ -79,7 +96,7 @@ struct AnalysisResultView: View {
                 } header: {
                     Text("Estimated associations")
                 } footer: {
-                    if result.effects.count > 1 {
+                    if result.inputs.count > 1 {
                         Text("Each estimate accounts for the other selected inputs. Associations do not establish cause.")
                     } else {
                         Text("Associations do not establish cause.")
@@ -150,6 +167,15 @@ struct AnalysisResultView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let phase {
+                AnalysisProgress(phase: phase)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
+                    .background(.bar)
+            }
+        }
         .navigationTitle("Analysis Result")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -189,7 +215,35 @@ struct AnalysisResultView: View {
     }
 
     private func axisLabel(_ variable: AnalysisVariable) -> String {
-        variable.unit.map { "\(variable.name) (\($0))" } ?? variable.name
+        variableLabel(variable, includingUnit: true)
+    }
+
+    private func variableLabel(_ variable: AnalysisVariable, includingUnit: Bool = false) -> String {
+        let variables = result.inputs + (result.output.map { [$0] } ?? [])
+        let namesakes = variables.filter {
+            $0.id != variable.id && $0.name.localizedStandardCompare(variable.name) == .orderedSame
+        }
+        let source = sourceLabel(variable)
+        var details = namesakes.isEmpty ? [] : [source]
+        if let unit = variable.unit, includingUnit || namesakes.contains(where: { sourceLabel($0) == source }) {
+            details.append(unit)
+        }
+        guard !details.isEmpty else { return variable.name }
+        return String(localized: "\(variable.name) (\(details.joined(separator: ", ")))")
+    }
+
+    private func sourceLabel(_ variable: AnalysisVariable) -> String {
+        switch variable.id {
+        case .health: String(localized: "Apple Health")
+        case .log: String(localized: "Daily Log")
+        }
+    }
+
+    private func issueMessage(_ issue: NumericAnalysisResult.Issue) -> LocalizedStringKey {
+        if issue == .inadequateVariation, let variable = result.limitingVariable {
+            return "\(variableLabel(variable)) doesn’t vary enough across the aligned dates."
+        }
+        return issue.message
     }
 
     private func date(_ day: LogDay) -> String {

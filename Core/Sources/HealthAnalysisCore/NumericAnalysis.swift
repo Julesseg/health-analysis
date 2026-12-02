@@ -55,28 +55,34 @@ public struct NumericAnalysisResult: Sendable {
         case healthReadFailed, insufficientObservations, inadequateVariation, indistinguishableInputs, cancelled
     }
 
+    public let inputs: [AnalysisVariable]
     public let output: AnalysisVariable?
     public let coverage: NumericAnalysisCoverage?
     public let effects: [NumericAnalysisEffect]
     public let confidence: AnalysisConfidence
     public let issue: Issue?
+    public let limitingVariable: AnalysisVariable?
     public let chart: NumericAnalysisChart?
     public let effectiveDays: Int?
     public let dependenceLag: Int?
     public let export: NumericAnalysisExport?
     public let health: [AnalysisHealthReport]
 
+    public var minimumObservations: Int { NumericRegression.minimumObservations(inputCount: inputs.count) }
+
     init(
-        output: AnalysisVariable?, coverage: NumericAnalysisCoverage? = nil, effects: [NumericAnalysisEffect] = [],
+        inputs: [AnalysisVariable], output: AnalysisVariable?, coverage: NumericAnalysisCoverage? = nil, effects: [NumericAnalysisEffect] = [],
         confidence: AnalysisConfidence = .insufficient, issue: Issue? = nil, chart: NumericAnalysisChart? = nil,
         effectiveDays: Int? = nil, dependenceLag: Int? = nil, health: [AnalysisHealthReport] = [],
-        export: NumericAnalysisExport? = nil
+        export: NumericAnalysisExport? = nil, limitingVariable: AnalysisVariable? = nil
     ) {
+        self.inputs = inputs
         self.output = output
         self.coverage = coverage
         self.effects = effects
         self.confidence = confidence
         self.issue = issue
+        self.limitingVariable = limitingVariable
         self.chart = chart
         self.effectiveDays = effectiveDays
         self.dependenceLag = dependenceLag
@@ -145,17 +151,17 @@ actor NumericAnalysisWorker {
     func run(
         inputs: [AnalysisVariable], output: AnalysisVariable, log: DailyLog?, health: [PreparedHealthVariable], timeZone: TimeZone
     ) -> NumericAnalysisResult {
-        guard !Task.isCancelled else { return .init(output: output, issue: .cancelled) }
+        guard !Task.isCancelled else { return .init(inputs: inputs, output: output, issue: .cancelled) }
         let healthReports = health.map(AnalysisHealthReport.init)
         guard !health.contains(where: { $0.failure != nil }) else {
-            return .init(output: output, issue: .healthReadFailed, health: healthReports)
+            return .init(inputs: inputs, output: output, issue: .healthReadFailed, health: healthReports)
         }
         let variables = inputs + [output]
         let logSeries = summarizeLog(log, ids: Set(variables.compactMap(\.id.logID)))
         var series: [AnalysisVariable.ID: Series] = [:]
         for (id, values) in logSeries { series[.log(id)] = values }
         for item in health where item.status == .available {
-            if Task.isCancelled { return .init(output: output, issue: .cancelled) }
+            if Task.isCancelled { return .init(inputs: inputs, output: output, issue: .cancelled) }
             if let cached = prepared[item.id], cached.revision == item.revision, cached.timeZone == timeZone {
                 series[item.id] = cached.series
             } else {
@@ -170,7 +176,7 @@ actor NumericAnalysisWorker {
         var rows: [NumericAnalysisExport.Row] = []
         var withDefaults = 0
         for day in outputSeries.keys.sorted() {
-            if Task.isCancelled { return .init(output: output, issue: .cancelled) }
+            if Task.isCancelled { return .init(inputs: inputs, output: output, issue: .cancelled) }
             guard let observed = outputSeries[day] else { continue }
             var row: [Double] = []
             var confirmed = observed.confirmedDefault
@@ -200,9 +206,10 @@ actor NumericAnalysisWorker {
                   } ?? [], chart: fit?.chart)
         }
         switch NumericRegression.fit(rows: rows.map(\.inputs), output: rows.map(\.output), days: calendarDays, inputCount: inputs.count) {
-        case .unavailable(let issue):
-            return .init(output: output, coverage: coverage, issue: issue, health: healthReports,
-                         export: export(confidence: .insufficient, issue: issue))
+        case .unavailable(let issue, let limitingColumn):
+            return .init(inputs: inputs, output: output, coverage: coverage, issue: issue, health: healthReports,
+                         export: export(confidence: .insufficient, issue: issue),
+                         limitingVariable: limitingColumn.map { variables[$0] })
         case .estimated(let fit):
             let overlap = Double(count) / Double(max(span, outputSeries.count))
             let defaultShare = Double(withDefaults) / Double(count)
@@ -219,7 +226,7 @@ actor NumericAnalysisWorker {
                 effectiveDays: fit.effectiveDays, maximumLagDays: fit.dependenceLag, coverageFraction: overlap,
                 confirmedDefaultFraction: defaultShare, maximumStandardizedIntervalHalfWidth: fit.relativeHalfWidth
             )
-            return .init(output: output, coverage: coverage, effects: effects, confidence: confidence,
+            return .init(inputs: inputs, output: output, coverage: coverage, effects: effects, confidence: confidence,
                          chart: fit.chart, effectiveDays: fit.effectiveDays, dependenceLag: fit.dependenceLag, health: healthReports,
                          export: export(confidence: confidence, evidence: evidence, fit: fit))
         }

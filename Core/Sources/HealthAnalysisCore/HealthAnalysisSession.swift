@@ -500,14 +500,14 @@ extension HealthAnalysisSession {
         let outputVariable = catalog.first { $0.id == output }
         let selection = inputs.union([output])
         if log == nil, selection.contains(where: { $0.logID != nil }) {
-            return .init(output: outputVariable, issue: .logUnavailable)
+            return .init(inputs: inputVariables, output: outputVariable, issue: .logUnavailable)
         }
         guard !inputs.isEmpty, !inputs.contains(output),
               inputVariables.count == inputs.count, let outputVariable else {
-            return .init(output: outputVariable, issue: .invalidSelection)
+            return .init(inputs: inputVariables, output: outputVariable, issue: .invalidSelection)
         }
         guard outputVariable.unit != nil, inputVariables.allSatisfy({ $0.unit != nil }) else {
-            return .init(output: outputVariable, issue: .unsupportedVariables)
+            return .init(inputs: inputVariables, output: outputVariable, issue: .unsupportedVariables)
         }
         let timeZone = TimeZone(identifier: analysisTimeZone.identifier) ?? analysisTimeZone
         let hasHealth = selection.contains { $0.logID == nil }

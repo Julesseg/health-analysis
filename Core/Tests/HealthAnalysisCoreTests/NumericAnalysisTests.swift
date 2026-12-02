@@ -108,6 +108,82 @@ struct NumericAnalysisTests {
         #expect(collinear.effects.isEmpty)
     }
 
+    @Test func estimatesThreeAdjustedAssociationsUsingOnlyJointHistory() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let reader = NumericHistory()
+        var session = open(store, reader: reader)
+        let load = try session.createQuantity(name: "Load", unit: "W", defaultText: "0", effectiveDay: day(0))
+        let intensity = try session.createQuantity(name: "Intensity", unit: "W", defaultText: "0", effectiveDay: day(0))
+        let duration = try session.createQuantity(name: "Duration", unit: "min", defaultText: "0", effectiveDay: day(0))
+        let combined = try session.createQuantity(name: "Combined load", unit: "W", defaultText: "0", effectiveDay: day(0))
+        let constant = try session.createQuantity(name: "Fixed dose", unit: "mg", defaultText: "0", effectiveDay: day(0))
+        let sparse = try session.createQuantity(name: "Sparse dose", unit: "mg", defaultText: "0", effectiveDay: day(0))
+        let output = try session.createQuantity(name: "Latency", unit: "min", defaultText: "0", effectiveDay: day(0))
+        for index in 0..<104 {
+            let x = index % 8
+            let z = x + index / 8 % 4
+            let w = 2 * z + x + index / 32 % 3
+            let response = 60 - 2 * x + 5 * z + w + index / 4 % 5 - 2
+            for (variable, value) in [(load, x), (intensity, z), (combined, x + z), (constant, 5), (output, response)] {
+                session.editQuantity(variable.id, on: day(index), text: String(value))
+            }
+            if (4..<100).contains(index) {
+                session.editQuantity(duration.id, on: day(index), text: String(w))
+            }
+            if index < 31 {
+                session.editQuantity(sparse.id, on: day(index), text: String(w))
+            }
+        }
+
+        session = open(store, reader: reader)
+        let firstTwo: Set<AnalysisVariable.ID> = [.log(load.id), .log(intensity.id)]
+        let outputID = AnalysisVariable.ID.log(output.id)
+        var phases: [NumericAnalysisPhase] = []
+        let fit = await session.runNumericAnalysis(inputs: firstTwo.union([.log(duration.id)]), output: outputID) {
+            phases.append($0)
+        }
+        #expect(phases == [.calculating])
+        #expect(fit.coverage?.observations == 96)
+        #expect(fit.coverage?.outputDays == 104)
+        #expect(fit.coverage?.firstDay == day(4))
+        #expect(fit.coverage?.lastDay == day(99))
+        #expect(fit.confidence == .moderate)
+        #expect(fit.effectiveDays == 64)
+        #expect(fit.chart == nil)
+        #expect(fit.inputs.map(\.id) == fit.effects.map(\.id))
+
+        // statsmodels OLS with the widest finite-sample corrected HAC interval at lags 0, 14 and 28.
+        let references = [
+            (load.id, -1.769246031746, -2.287918429052, -1.250573634441),
+            (intensity.id, 4.925, 4.149243704706, 5.700756295294),
+            (duration.id, 0.9375, 0.617001104811, 1.257998895189)
+        ]
+        #expect(fit.effects.count == references.count)
+        for (id, slope, lower, upper) in references {
+            let effect = try #require(fit.effects.first { $0.id == .log(id) })
+            #expect(abs(effect.estimate - slope) < 1e-10)
+            #expect(abs(effect.interval.lowerBound - lower) < 1e-10)
+            #expect(abs(effect.interval.upperBound - upper) < 1e-10)
+        }
+
+        let collinear = await session.runNumericAnalysis(inputs: firstTwo.union([.log(combined.id)]), output: outputID)
+        #expect(collinear.issue == .indistinguishableInputs)
+        #expect(collinear.confidence == .insufficient)
+        #expect(collinear.effects.isEmpty)
+        #expect(Set(collinear.inputs.map(\.id)) == firstTwo.union([.log(combined.id)]))
+
+        let noVariation = await session.runNumericAnalysis(inputs: firstTwo.union([.log(constant.id)]), output: outputID)
+        #expect(noVariation.issue == .inadequateVariation)
+        #expect(noVariation.limitingVariable?.id == .log(constant.id))
+
+        let noOverlap = await session.runNumericAnalysis(inputs: firstTwo.union([.log(sparse.id)]), output: outputID)
+        #expect(noOverlap.issue == .insufficientObservations)
+        #expect(noOverlap.coverage?.observations == 31)
+        #expect(noOverlap.minimumObservations == 32)
+    }
+
     @Test func distinguishesAnUncertainEstimateFromAWellSupportedSmallAssociation() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -167,6 +243,7 @@ struct NumericAnalysisTests {
         let constant = await session.runNumericAnalysis(inputs: inputs, output: .health("resting"), refresh: true)
         #expect(constant.issue == .inadequateVariation)
         #expect(constant.coverage?.observations == 36)
+        #expect(constant.limitingVariable?.id == .health("resting"))
 
         await reader.fail(with: .locked)
         let locked = await session.runNumericAnalysis(inputs: inputs, output: .health("resting"), refresh: true)

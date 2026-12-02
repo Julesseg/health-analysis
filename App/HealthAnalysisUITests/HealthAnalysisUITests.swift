@@ -102,11 +102,18 @@ final class HealthAnalysisUITests: XCTestCase {
             format: "identifier BEGINSWITH %@ AND label CONTAINS[c] %@", "log-variable-", "Caffeine"
         )).firstMatch
         XCTAssertTrue(caffeine.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["health-variable-HKQuantityTypeIdentifierDietaryCaffeine"].exists)
+        let dietaryCaffeine = app.buttons["health-variable-HKQuantityTypeIdentifierDietaryCaffeine"]
+        XCTAssertTrue(dietaryCaffeine.exists)
         capture("Inputs Search", app)
         caffeine.tap()
         XCTAssertTrue(caffeine.isSelected)
+        dietaryCaffeine.tap()
+        XCTAssertEqual(app.buttons.matching(identifier: dietaryCaffeine.identifier).count, 1)
         app.navigationBars.buttons["Close"].tap()
+        XCTAssertTrue(caffeine.isHittable && dietaryCaffeine.isHittable)
+        capture("Selected Inputs", app)
+        dietaryCaffeine.tap()
+        XCTAssertTrue(caffeine.isSelected)
         app.navigationBars.buttons["Done"].tap()
         XCTAssertTrue(app.buttons["analysis-inputs"].label.contains("Caffeine"))
         XCTAssertFalse(analyze.isEnabled)
@@ -143,7 +150,7 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertEqual(field.value as? String, "0")
         let logEdited = ContinuousClock.now
         app.buttons["logDay-1"].tap()
-        XCTAssertTrue(app.tabBars.buttons["Analysis"].isHittable)
+        XCTAssertTrue(app.tabBars.buttons["Analysis"].wait(for: \.isHittable, toEqual: true, timeout: 3))
         app.tabBars.buttons["Analysis"].tap()
         XCTAssertTrue(progress.exists)
 
@@ -181,6 +188,23 @@ final class HealthAnalysisUITests: XCTestCase {
         app.navigationBars["Analysis Result"].buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["analysis-inputs"].label.contains("Caffeine"))
         XCTAssertTrue(app.buttons["analysis-output"].label.contains("Resting heart rate"))
+        app.buttons["analysis-inputs"].tap()
+        XCTAssertTrue(caffeine.waitForExistence(timeout: 5))
+        XCTAssertTrue(caffeine.isHittable && caffeine.isSelected)
+        XCTAssertLessThan(caffeine.frame.maxY, app.staticTexts["Activity"].frame.minY)
+        caffeine.tap()
+        XCTAssertFalse(app.staticTexts["Selected"].exists)
+        app.navigationBars.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["analysis-inputs"].label.contains("None selected"))
+        XCTAssertFalse(analyze.isEnabled)
+
+        app.buttons["analysis-output"].tap()
+        XCTAssertTrue(restingHeartRate.waitForExistence(timeout: 5))
+        XCTAssertTrue(restingHeartRate.isHittable && restingHeartRate.isSelected)
+        XCTAssertLessThan(restingHeartRate.frame.maxY, app.staticTexts["Activity"].frame.minY)
+        restingHeartRate.tap()
+        XCTAssertTrue(app.buttons["analysis-output"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["analysis-output"].label.contains("None selected"))
         let timing = XCTAttachment(string: """
             100,000 fixture samples across 100 aligned days. The initial read has an 18-second async hold so
             the test can assert that the Log edit finished during the request. Timings include XCTest automation.

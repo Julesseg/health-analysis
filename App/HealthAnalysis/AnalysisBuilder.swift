@@ -143,15 +143,29 @@ private struct AnalysisVariablePicker: View {
         List {
             let matchingHealth = AnalysisVariable.matching(query, in: health)
             let matchingCustom = AnalysisVariable.matching(query, in: custom)
+            let selectedHealth = matchingHealth.filter { selection.contains($0.id) }
+            let selectedCustom = matchingCustom.filter { selection.contains($0.id) }
+            let availableHealth = matchingHealth.filter { !selection.contains($0.id) }
+            let availableCustom = matchingCustom.filter { !selection.contains($0.id) }
             if matchingHealth.isEmpty && matchingCustom.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
-            AppleHealthCategorySections(items: matchingHealth, category: healthCategory) { variable, category in
+            if !selectedHealth.isEmpty || !selectedCustom.isEmpty {
+                Section("Selected") {
+                    ForEach(selectedHealth) { variable in
+                        variableRow(variable, category: healthCategory(for: variable))
+                    }
+                    ForEach(selectedCustom) { variable in
+                        variableRow(variable)
+                    }
+                }
+            }
+            AppleHealthCategorySections(items: availableHealth, category: healthCategory) { variable, category in
                 variableRow(variable, category: category)
             }
-            if !matchingCustom.isEmpty {
+            if !availableCustom.isEmpty {
                 Section("Log") {
-                    ForEach(matchingCustom) { variable in
+                    ForEach(availableCustom) { variable in
                         variableRow(variable)
                     }
                 }
@@ -177,7 +191,7 @@ private struct AnalysisVariablePicker: View {
             if allowsMultiple {
                 if selected { selection.remove(variable.id) } else { selection.insert(variable.id) }
             } else {
-                selection = [variable.id]
+                selection = selected ? [] : [variable.id]
                 dismiss()
             }
         } label: {

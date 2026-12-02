@@ -68,6 +68,7 @@ final class HealthAnalysisUITests: XCTestCase {
         app.buttons["health-variable-HKQuantityTypeIdentifierBloodGlucose"].tap()
         app.buttons["Analyze"].tap()
         XCTAssertTrue(app.navigationBars["Analysis Result"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Need at least 30 aligned observations with a value for every Input and the Output."].exists)
         capture("Insufficient Analysis", app)
         if !app.staticTexts["2 measurements ready"].isHittable { app.swipeUp() }
         XCTAssertTrue(app.staticTexts["2 measurements ready"].isHittable)
@@ -175,6 +176,11 @@ final class HealthAnalysisUITests: XCTestCase {
         if !runAgain.isHittable { app.swipeUp() }
         XCTAssertTrue(runAgain.isHittable)
         runAgain.tap()
+        XCTAssertTrue(progress.waitForExistence(timeout: 3))
+        let progressFrame = progress.frame
+        XCTAssertFalse(progressFrame.isEmpty)
+        XCTAssertTrue(app.frame.contains(progressFrame))
+        capture("Refreshing from Coverage", app)
         app.swipeDown()
         XCTAssertTrue(effect.waitForExistence(timeout: 15))
         XCTAssertTrue(effect.wait(for: \.label, toEqual: "0.1922 count/min per mg", timeout: 15))
@@ -215,6 +221,74 @@ final class HealthAnalysisUITests: XCTestCase {
         timing.name = "Numeric Analysis Fixture Timing"
         timing.lifetime = .keepAlways
         add(timing)
+    }
+
+    @MainActor
+    func testShowsAdjustedAssociationsAndExplainsCollinearity() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "40000"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "adjusted"
+        app.launch()
+
+        app.buttons["New Analysis"].tap()
+        let inputs = app.buttons["analysis-inputs"]
+        let search = app.searchFields.firstMatch
+        let done = app.navigationBars.buttons["Done"]
+        let names = ["Training load", "Training duration", "Training effort"]
+        func selectInputs(_ names: [String]) {
+            inputs.tap()
+            search.tap()
+            search.typeText("training")
+            for name in names {
+                let row = app.buttons.matching(NSPredicate(
+                    format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "log-variable-", name
+                )).firstMatch
+                XCTAssertTrue(row.waitForExistence(timeout: 5))
+                row.tap()
+                XCTAssertTrue(row.isSelected)
+            }
+            app.navigationBars.buttons["Close"].tap()
+            done.tap()
+        }
+
+        selectInputs(names)
+        capture("Three Selected Inputs", app)
+        app.buttons["analysis-output"].tap()
+        search.tap()
+        search.typeText("resting heart")
+        app.buttons["health-variable-HKQuantityTypeIdentifierRestingHeartRate"].tap()
+
+        let analyze = app.buttons["Analyze"]
+        let result = app.navigationBars["Analysis Result"]
+        let resultInputs = app.descendants(matching: .any).matching(identifier: "analysis-result-inputs").firstMatch
+        analyze.tap()
+        XCTAssertTrue(result.waitForExistence(timeout: 15))
+        for name in names {
+            XCTAssertTrue((resultInputs.value as? String ?? "").contains(name))
+        }
+        capture("Adjusted Analysis Result", app)
+        let estimates = app.staticTexts.matching(identifier: "analysis-effect")
+        for expected in ["-2 count/min per W", "5 count/min per min", "1 count/min per reps"] {
+            let estimate = estimates.matching(NSPredicate(format: "label == %@", expected)).firstMatch
+            if !estimate.isHittable { app.swipeUp() }
+            XCTAssertTrue(estimate.isHittable)
+        }
+        capture("Adjusted Estimates and Intervals", app)
+
+        result.buttons.firstMatch.tap()
+        selectInputs(["Training sum"])
+        analyze.tap()
+        let issue = app.staticTexts["analysis-issue"]
+        XCTAssertTrue(issue.waitForExistence(timeout: 15))
+        XCTAssertTrue(issue.label.contains("vary too closely together"))
+        for name in names + ["Training sum"] {
+            XCTAssertTrue((resultInputs.value as? String ?? "").contains(name))
+        }
+        XCTAssertFalse(estimates.firstMatch.exists)
+        capture("Collinear Analysis Result", app)
     }
 
     @MainActor

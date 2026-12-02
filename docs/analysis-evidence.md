@@ -41,7 +41,11 @@ Evidence grades are application heuristics, not calibrated probabilities. Effect
 
 Through the shared session, deterministic fixtures check an exact slope, adjusted slopes for correlated inputs, indistinguishable inputs, explicit zero, confirmed and untouched defaults, sparse and constant data, locked reads, cached history and corrected records. The dependent and near-zero intervals are checked against statsmodels OLS with finite-sample corrected robust covariance at lags 0, 14 and 28 on the same contiguous fixtures. Wider intervals on a persistent series and a supported small slope on a stable series are both expected. These checks do not establish calibration on arbitrary personal histories.
 
+A three-input fixture verifies all three slopes and their intervals against statsmodels OLS and corrected HAC covariance. On the same joint days, the load slope is positive by itself and negative when accounting for intensity and duration. Separate fits verify that a third input equal to the sum of the first two is not identifiable, that a constant input is named, and that days without all three inputs do not count toward the minimum.
+
 ## Inspecting a result
+
+The result names the Inputs and Output even when no estimate is available. If the variables do not share enough days, it gives the minimum required for that selection. If a column lacks variation, it names the limiting variable. When the Inputs are collinear, it explains that the model cannot separate their associations.
 
 Choose **Export analysis data** on the result screen to save or share a JSON file for the displayed run. It contains personal daily values and dates for the selected variables. Exporting a previous or stale result preserves the pairs originally analyzed.
 

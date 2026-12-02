@@ -7,27 +7,31 @@ actor AnalysisHealthFixture: HealthHistoryReader {
     let count: Int
     let hasAlternateSource: Bool
     nonisolated let numericStart: Date?
+    private nonisolated let adjusted: Bool
     private let watch = HealthContributor(id: "fixture.watch", name: "Fixture watch")
     private let phone = HealthContributor(id: "fixture.phone", name: "Fixture phone")
     private var authorizedTypes = Set<String>()
-    private var firstReadDelay: Duration?
+    private let holdsReadForProgress: Bool
+    private var hasRead = false
 
     static var configured: AnalysisHealthFixture? {
         guard let value = ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_HISTORY"],
               let count = Int(value), (0...200_000).contains(count) else { return nil }
-        let numeric = ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] == "1"
+        let numeric = ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"]
         return AnalysisHealthFixture(
             count: count,
             hasAlternateSource: ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_ALTERNATE_SOURCE"] == "1",
-            numeric: numeric,
-            firstReadDelay: ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_PENDING_READ"] == "1" ? .seconds(18) : nil
+            numeric: numeric == "1" || numeric == "adjusted",
+            adjusted: numeric == "adjusted",
+            holdsReadForProgress: ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_PENDING_READ"] == "1"
         )
     }
 
-    init(count: Int, hasAlternateSource: Bool, numeric: Bool, firstReadDelay: Duration?) {
+    init(count: Int, hasAlternateSource: Bool, numeric: Bool, adjusted: Bool, holdsReadForProgress: Bool) {
         self.count = count
         self.hasAlternateSource = hasAlternateSource
-        self.firstReadDelay = firstReadDelay
+        self.adjusted = adjusted
+        self.holdsReadForProgress = holdsReadForProgress
         numericStart = numeric ? Calendar.current.date(byAdding: .day, value: -Self.numericDays(for: count),
                                                        to: Calendar.current.startOfDay(for: .now)) : nil
     }
@@ -49,8 +53,9 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         let identifier = HKQuantityTypeIdentifier.restingHeartRate.rawValue
         guard authorizedTypes.contains(scope.sampleType) else { throw HealthReadFailure.queryFailed }
         guard scope.sampleType == identifier else { return HealthReadBatch(observations: []) }
-        if let delay = firstReadDelay {
-            firstReadDelay = nil
+        if holdsReadForProgress {
+            let delay: Duration = hasRead ? .seconds(5) : .seconds(18)
+            hasRead = true
             try await Task.sleep(for: delay)
         }
         let source = scope.contributor == phone.id ? phone : watch
@@ -67,7 +72,7 @@ actor AnalysisHealthFixture: HealthHistoryReader {
                 let day = index / 1_000
                 let timestamp = numericDates?[day].addingTimeInterval(Double(8 * 3_600 + index % 1_000))
                     ?? start.addingTimeInterval(Double(index * (source == phone ? 172_800 : 60)))
-                let value = numericDates == nil ? 58 : 55 + 0.2 * Double(Self.caffeine(on: day))
+                let value = numericDates == nil ? 58 : numericValue(on: day)
                 let record = UUID(uuid: (
                     source == phone ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                     UInt8(truncatingIfNeeded: index >> 16), UInt8(truncatingIfNeeded: index >> 8), UInt8(truncatingIfNeeded: index)
@@ -86,14 +91,37 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         guard let start = numericStart, session.quantities.isEmpty else { return }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .autoupdatingCurrent
-        guard let first = calendar.date(byAdding: .day, value: -1, to: start),
-              let quantity = try? session.createQuantity(
-                  name: "Caffeine", unit: "mg", defaultText: "0", effectiveDay: LogDay(first, timeZone: calendar.timeZone)
-              ) else { return }
+        guard let first = calendar.date(byAdding: .day, value: -1, to: start) else { return }
+        let firstDay = LogDay(first, timeZone: calendar.timeZone)
+        let variables = adjusted
+            ? [("Training load", "W"), ("Training duration", "min"), ("Training effort", "reps"), ("Training sum", "W")]
+            : [("Caffeine", "mg")]
+        let ids = variables.compactMap { name, unit in
+            try? session.createQuantity(name: name, unit: unit, defaultText: "0", effectiveDay: firstDay).id
+        }
+        guard ids.count == variables.count else { return }
         for index in 0..<Self.numericDays(for: count) {
             guard let date = calendar.date(byAdding: .day, value: index, to: first) else { continue }
-            session.editQuantity(quantity.id, on: LogDay(date, timeZone: calendar.timeZone), text: String(Self.caffeine(on: index)))
+            let day = LogDay(date, timeZone: calendar.timeZone)
+            let (load, duration, effort) = Self.training(on: index)
+            let values = adjusted ? [load, duration, effort, load + duration] : [Self.caffeine(on: index)]
+            for (id, value) in zip(ids, values) {
+                session.editQuantity(id, on: day, text: String(value))
+            }
         }
+    }
+
+    private func numericValue(on day: Int) -> Double {
+        guard adjusted else { return 55 + 0.2 * Double(Self.caffeine(on: day)) }
+        let (load, duration, effort) = Self.training(on: day)
+        return Double(55 - 2 * load + 5 * duration + effort)
+    }
+
+    private static func training(on day: Int) -> (Int, Int, Int) {
+        let load = day % 8
+        let duration = load + day / 8 % 4
+        let effort = 2 * duration + load + day / 16 % 3
+        return (load, duration, effort)
     }
 
     private static func numericDays(for count: Int) -> Int { (count + 999) / 1_000 }

@@ -15,18 +15,22 @@ enum NumericRegression {
     }
 
     enum Result {
-        case unavailable(NumericAnalysisResult.Issue)
+        case unavailable(NumericAnalysisResult.Issue, limitingColumn: Int? = nil)
         case estimated(Fit)
     }
+
+    static func minimumObservations(inputCount: Int) -> Int { max(30, 8 * (inputCount + 1)) }
 
     static func fit(rows: [[Double]], output: [Double], days: [Int], inputCount: Int) -> Result {
         let n = rows.count
         guard !Task.isCancelled else { return .unavailable(.cancelled) }
-        guard n >= max(30, 8 * (inputCount + 1)) else { return .unavailable(.insufficientObservations) }
-        guard let response = Centered(output) else { return .unavailable(.inadequateVariation) }
+        guard n >= minimumObservations(inputCount: inputCount) else { return .unavailable(.insufficientObservations) }
+        guard let response = Centered(output) else { return .unavailable(.inadequateVariation, limitingColumn: inputCount) }
         var terms: [Centered] = []
         for column in 0..<inputCount {
-            guard let term = Centered(rows.map { $0[column] }) else { return .unavailable(.inadequateVariation) }
+            guard let term = Centered(rows.map { $0[column] }) else {
+                return .unavailable(.inadequateVariation, limitingColumn: column)
+            }
             terms.append(term)
         }
         guard let design = OrthogonalDesign(columns: terms.map(\.normalized)) else {

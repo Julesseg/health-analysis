@@ -108,6 +108,74 @@ struct NumericAnalysisTests {
         #expect(collinear.effects.isEmpty)
     }
 
+    @Test func reportsTooLittleVariationWhenAlmostAllRecordedCountsMatch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: NumericHistory())
+        let dose = try session.createQuantity(name: "Dose", unit: "mg", defaultText: "0", effectiveDay: day(0))
+        let episodes = try session.createLogVariable(name: "Episodes", kind: .count(unit: nil), startDay: day(0))
+        for index in 0..<40 {
+            session.editQuantity(dose.id, on: day(index), text: String(index % 5))
+            session.editCount(episodes.id, on: day(index), text: index < 7 ? "1" : "0")
+        }
+
+        for (input, output) in [(dose.id, episodes.id), (episodes.id, dose.id)] {
+            let result = await session.runNumericAnalysis(inputs: [.log(input)], output: .log(output))
+            #expect(result.issue == .sparseCounts)
+            #expect(result.limitingVariable?.id == .log(episodes.id))
+            #expect(result.coverage?.observations == 40)
+            #expect(result.confidence == .insufficient)
+            #expect(result.effects.isEmpty)
+            #expect(result.export != nil)
+        }
+
+        session.editCount(episodes.id, on: day(7), text: "1")
+        let result = await session.runNumericAnalysis(inputs: [.log(dose.id)], output: .log(episodes.id))
+        #expect(result.issue == nil)
+        #expect(result.effects.count == 1)
+    }
+
+    @Test func estimatesAdjustedCountDifferencesAcrossFullHistoryWithoutImputingZeros() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        var session = open(store, reader: NumericHistory())
+        let attemptsVariable = try session.createLogVariable(name: "Attempts", kind: .count(unit: "attempts"),
+                                                             defaultValue: .count(0), startDay: day(0))
+        let dose = try session.createQuantity(name: "Dose", unit: "mg", defaultText: "0", effectiveDay: day(0))
+        let output = try session.createLogVariable(name: "Episodes", kind: .count(unit: nil),
+                                                   defaultValue: .count(0), startDay: day(0))
+        session.confirmDay(day(0))
+        for index in 1...321 {
+            let x = index % 6
+            let z = x + index / 6 % 4
+            session.editQuantity(dose.id, on: day(index), text: String(z))
+            if index != 320 { session.editCount(attemptsVariable.id, on: day(index), text: String(x)) }
+            if index != 321 { session.editCount(output.id, on: day(index), text: String(2 * x + z + index / 24 % 4)) }
+        }
+
+        session = open(store, reader: NumericHistory())
+        let result = await session.runNumericAnalysis(inputs: [.log(attemptsVariable.id), .log(dose.id)], output: .log(output.id))
+        #expect(result.issue == nil)
+        #expect(result.coverage?.observations == 320)
+        #expect(result.coverage?.outputDays == 321)
+        #expect(result.coverage?.firstDay == day(0))
+        #expect(result.coverage?.lastDay == day(319))
+        #expect(result.coverage?.daysWithConfirmedDefaults == 1)
+        #expect(result.output?.unit == "count")
+        let effects = Dictionary(uniqueKeysWithValues: result.effects.map { ($0.id, $0) })
+        let attempts = try #require(effects[.log(attemptsVariable.id)])
+        let adjustment = try #require(effects[.log(dose.id)])
+        #expect(attempts.input.unit == "attempts")
+        // statsmodels OLS and the widest corrected HAC interval at lags 0, 14 and 28.
+        #expect(abs(attempts.estimate - 1.99230204871108) < 1e-10)
+        #expect(abs(attempts.interval.lowerBound - 1.73542406035959) < 1e-10)
+        #expect(abs(attempts.interval.upperBound - 2.24918003706257) < 1e-10)
+        #expect(abs(adjustment.estimate - 1.00928200624729) < 1e-10)
+        #expect(abs(adjustment.interval.lowerBound - 0.72134459916946) < 1e-10)
+        #expect(abs(adjustment.interval.upperBound - 1.29721941332513) < 1e-10)
+    }
+
     @Test func estimatesThreeAdjustedAssociationsUsingOnlyJointHistory() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

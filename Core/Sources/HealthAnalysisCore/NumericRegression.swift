@@ -20,16 +20,24 @@ enum NumericRegression {
     }
 
     static func minimumObservations(inputCount: Int) -> Int { max(30, 8 * (inputCount + 1)) }
+    static let minimumCountVariationDays = 8
 
-    static func fit(rows: [[Double]], output: [Double], days: [Int], inputCount: Int) -> Result {
+    static func fit(rows: [[Double]], output: [Double], days: [Int], inputCount: Int, countColumns: Set<Int>) -> Result {
         let n = rows.count
         guard !Task.isCancelled else { return .unavailable(.cancelled) }
         guard n >= minimumObservations(inputCount: inputCount) else { return .unavailable(.insufficientObservations) }
         guard let response = Centered(output) else { return .unavailable(.inadequateVariation, limitingColumn: inputCount) }
+        if countColumns.contains(inputCount), hasSparseCounts(output) {
+            return .unavailable(.sparseCounts, limitingColumn: inputCount)
+        }
         var terms: [Centered] = []
         for column in 0..<inputCount {
-            guard let term = Centered(rows.map { $0[column] }) else {
+            let values = rows.map { $0[column] }
+            guard let term = Centered(values) else {
                 return .unavailable(.inadequateVariation, limitingColumn: column)
+            }
+            if countColumns.contains(column), hasSparseCounts(values) {
+                return .unavailable(.sparseCounts, limitingColumn: column)
             }
             terms.append(term)
         }
@@ -93,6 +101,11 @@ enum NumericRegression {
         let chart = inputCount == 1 ? chart(rows: rows, output: output, x: terms[0], y: response, slope: effects[0].estimate) : nil
         return .estimated(Fit(effects: effects, effectiveDays: effectiveDays, dependenceLag: maxLag,
                               relativeHalfWidth: relativeHalfWidth, chart: chart))
+    }
+
+    private static func hasSparseCounts(_ values: [Double]) -> Bool {
+        let frequencies = values.reduce(into: [Double: Int]()) { $0[$1, default: 0] += 1 }
+        return values.count - (frequencies.values.max() ?? 0) < minimumCountVariationDays
     }
 
     private struct Centered {

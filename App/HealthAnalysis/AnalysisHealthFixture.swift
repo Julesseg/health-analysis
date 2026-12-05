@@ -113,6 +113,8 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         let countIDs = adjusted ? [("Training effort", "reps"), ("Rare episodes", "episodes")].compactMap { name, unit in
             try? session.createLogVariable(name: name, kind: .count(unit: unit), startDay: firstDay).id
         } : []
+        let walk = adjusted ? try? session.createLogVariable(name: "Evening walk", kind: .yesNo, startDay: firstDay) : nil
+        let rested = adjusted ? try? session.createLogVariable(name: "Rested", kind: .yesNo, startDay: firstDay) : nil
         for index in 0..<Self.numericDays(for: count) {
             guard let date = calendar.date(byAdding: .day, value: index, to: first) else { continue }
             let day = LogDay(date, timeZone: calendar.timeZone)
@@ -120,6 +122,11 @@ actor AnalysisHealthFixture: HealthHistoryReader {
             let values = adjusted ? [load, duration, load + duration] : [Self.caffeine(on: index)]
             for (id, value) in zip(ids, values) {
                 session.editQuantity(id, on: day, text: String(value))
+            }
+            if let walk, let rested {
+                let walked = !index.isMultiple(of: 2)
+                session.editTypedValue(walk.id, on: day, value: .yesNo(walked))
+                session.editTypedValue(rested.id, on: day, value: .yesNo(walked ? index % 8 != 1 : index % 8 == 2))
             }
             for (id, value) in zip(countIDs, [effort, index < 3 ? 1 : 0]) {
                 session.editCount(id, on: day, text: String(value))

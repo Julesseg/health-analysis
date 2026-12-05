@@ -479,7 +479,7 @@ extension HealthAnalysisSession {
                 if case .count(let unit) = variable.kind {
                     return AnalysisVariable(id: .log(variable.id), name: variable.name, unit: unit ?? "count", isCount: true)
                 }
-                return AnalysisVariable(id: .log(variable.id), name: variable.name)
+                return AnalysisVariable(id: .log(variable.id), name: variable.name, kind: variable.kind == .yesNo ? .yesNo : .numeric)
             }
     }
 }
@@ -507,7 +507,7 @@ extension HealthAnalysisSession {
               inputVariables.count == inputs.count, let outputVariable else {
             return .init(inputs: inputVariables, output: outputVariable, issue: .invalidSelection)
         }
-        guard outputVariable.unit != nil, inputVariables.allSatisfy({ $0.unit != nil }) else {
+        guard outputVariable.supportsAnalysis, inputVariables.allSatisfy(\.supportsAnalysis) else {
             return .init(inputs: inputVariables, output: outputVariable, issue: .unsupportedVariables)
         }
         let timeZone = TimeZone(identifier: analysisTimeZone.identifier) ?? analysisTimeZone

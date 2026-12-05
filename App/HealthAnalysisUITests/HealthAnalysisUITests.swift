@@ -308,24 +308,12 @@ final class HealthAnalysisUITests: XCTestCase {
         let inputs = app.buttons["analysis-inputs"]
         let output = app.buttons["analysis-output"]
         let analyze = app.buttons["Analyze"]
-        let search = app.searchFields.firstMatch
         let result = app.navigationBars["Analysis Result"]
         let effect = app.staticTexts["analysis-effect"]
-        func select(_ name: String, from picker: XCUIElement) {
-            picker.tap()
-            search.tap()
-            search.typeText(name)
-            let row = app.buttons.matching(NSPredicate(
-                format: "identifier BEGINSWITH %@ AND label CONTAINS[c] %@", "log-variable-", name
-            )).firstMatch
-            XCTAssertTrue(row.waitForExistence(timeout: 5))
-            row.tap()
-        }
-
-        select("Training load", from: inputs)
+        selectLogVariable("Training load", from: inputs, in: app)
         app.navigationBars.buttons["Close"].tap()
         app.navigationBars.buttons["Done"].tap()
-        select("Training effort", from: output)
+        selectLogVariable("Training effort", from: output, in: app)
         XCTAssertTrue(analyze.waitForExistence(timeout: 5))
         analyze.tap()
         XCTAssertTrue(effect.waitForExistence(timeout: 5))
@@ -334,13 +322,60 @@ final class HealthAnalysisUITests: XCTestCase {
         capture("Count Result", app)
 
         result.buttons.firstMatch.tap()
-        select("Rare episodes", from: output)
+        selectLogVariable("Rare episodes", from: output, in: app)
         analyze.tap()
         let issue = app.staticTexts["analysis-issue"]
         XCTAssertTrue(issue.waitForExistence(timeout: 5))
         XCTAssertEqual(issue.label, "Too little count variation in Rare episodes.")
         XCTAssertFalse(effect.exists)
         capture("Sparse Count Result", app)
+    }
+
+    @MainActor
+    func testComparesWalkAndRestedYesNoDays() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "40000"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "adjusted"
+        app.launch()
+
+        app.buttons["New Analysis"].tap()
+        let inputs = app.buttons["analysis-inputs"]
+        let output = app.buttons["analysis-output"]
+        let analyze = app.buttons["Analyze"]
+        selectLogVariable("Evening walk", from: inputs, in: app)
+        app.navigationBars.buttons["Close"].tap()
+        app.navigationBars.buttons["Done"].tap()
+        selectLogVariable("Rested", from: output, in: app)
+        analyze.tap()
+
+        let effect = app.staticTexts["analysis-effect"]
+        XCTAssertTrue(effect.waitForExistence(timeout: 5))
+        XCTAssertEqual(effect.label, "50 percentage points for Yes versus No")
+        XCTAssertEqual(app.staticTexts["analysis-conclusion"].label, "Higher estimated chance of Yes for Rested")
+        let interval = app.staticTexts.containing(NSPredicate(
+            format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Approx. 95% interval", "percentage points"
+        )).firstMatch
+        XCTAssertTrue(interval.exists)
+        let confidence = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND (label CONTAINS %@ OR value == %@)", "analysis-confidence", "Moderate", "Moderate"
+        )).firstMatch
+        XCTAssertTrue(confidence.exists)
+    }
+
+    @MainActor
+    private func selectLogVariable(_ name: String, from picker: XCUIElement, in app: XCUIApplication) {
+        let search = app.searchFields.firstMatch
+        picker.tap()
+        search.tap()
+        search.typeText(name)
+        let row = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS[c] %@", "log-variable-", name
+        )).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
     }
 
     @MainActor

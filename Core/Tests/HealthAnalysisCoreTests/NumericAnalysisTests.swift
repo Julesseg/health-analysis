@@ -108,6 +108,105 @@ struct NumericAnalysisTests {
         #expect(collinear.effects.isEmpty)
     }
 
+    @Test func comparesYesAndNoDaysUsingRecordedAndConfirmedObservations() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        var session = open(store, reader: NumericHistory())
+        let walk = try session.createLogVariable(name: "Walk", kind: .yesNo, defaultValue: .yesNo(false), startDay: day(0))
+        let rested = try session.createLogVariable(name: "Rested", kind: .yesNo, defaultValue: .yesNo(false), startDay: day(0))
+        session.confirmDay(day(0))
+        for index in 1...81 {
+            let walked = !index.isMultiple(of: 2)
+            let feltRested = walked ? index % 8 != 1 : index % 8 == 2
+            if index != 80 { session.editTypedValue(walk.id, on: day(index), value: .yesNo(walked)) }
+            if index != 81 { session.editTypedValue(rested.id, on: day(index), value: .yesNo(feltRested)) }
+        }
+
+        session = open(store, reader: NumericHistory())
+        let result = await session.runNumericAnalysis(inputs: [.log(walk.id)], output: .log(rested.id))
+        #expect(result.coverage?.observations == 80)
+        #expect(result.coverage?.outputDays == 81)
+        #expect(result.coverage?.daysWithConfirmedDefaults == 1)
+        let effect = try #require(result.effects.first)
+        #expect(abs(effect.estimate - 0.5) < 1e-10)
+        #expect(abs(effect.interval.lowerBound - 0.285120727573) < 1e-8)
+        #expect(abs(effect.interval.upperBound - 0.692193812435) < 1e-8)
+        #expect(result.confidence == .high)
+
+        let load = try session.createQuantity(name: "Load", unit: "W", defaultText: "0", effectiveDay: day(0))
+        for index in 0..<80 {
+            session.editQuantity(load.id, on: day(index), text: String(index % 2 + index / 2 % 2))
+        }
+        let numeric = await session.runNumericAnalysis(inputs: [.log(walk.id)], output: .log(load.id))
+        let loadDifference = try #require(numeric.effects.first)
+        #expect(abs(loadDifference.estimate - 1) < 1e-10)
+        #expect(loadDifference.interval.lowerBound > 0)
+
+        let adjusted = await session.runNumericAnalysis(inputs: [.log(walk.id), .log(load.id)], output: .log(rested.id))
+        let walkEffect = try #require(adjusted.effects.first { $0.id == .log(walk.id) })
+        let loadEffect = try #require(adjusted.effects.first { $0.id == .log(load.id) })
+        #expect(abs(walkEffect.estimate) < 1e-10)
+        #expect(abs(walkEffect.interval.lowerBound + 0.31588260) < 1e-8)
+        #expect(abs(walkEffect.interval.upperBound - 0.31588260) < 1e-8)
+        #expect(abs(loadEffect.estimate - 0.5) < 1e-10)
+
+        for index in 0..<80 {
+            session.editTypedValue(rested.id, on: day(index), value: .yesNo(!index.isMultiple(of: 2)))
+        }
+        let perfect = await session.runNumericAnalysis(inputs: [.log(walk.id)], output: .log(rested.id))
+        let contrast = try #require(perfect.effects.first)
+        #expect(abs(contrast.estimate - 1) < 1e-10)
+        #expect(abs(contrast.interval.lowerBound - 0.876080188195) < 1e-8)
+        #expect(contrast.interval.upperBound == 1)
+        let exactAdjusted = await session.runNumericAnalysis(inputs: [.log(walk.id), .log(load.id)], output: .log(rested.id))
+        #expect(exactAdjusted.issue == .binaryUncertaintyUnavailable)
+        #expect(exactAdjusted.confidence == .insufficient)
+    }
+
+    @Test func flagsBinaryStatesSeparatedInTime() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: NumericHistory())
+        let walk = try session.createLogVariable(name: "Walk", kind: .yesNo, startDay: day(0))
+        let rested = try session.createLogVariable(name: "Rested", kind: .yesNo, startDay: day(0))
+        for index in 0..<80 {
+            for id in [walk.id, rested.id] {
+                session.editTypedValue(id, on: day(index), value: .yesNo(index >= 40))
+            }
+        }
+        let result = await session.runNumericAnalysis(inputs: [.log(walk.id)], output: .log(rested.id))
+        #expect(result.effects.count == 1)
+        #expect(result.singleTransitionVariable == "Rested")
+        #expect(result.confidence == .low)
+    }
+
+    @Test func identifiesSparseAndConstantYesNoVariablesInEitherRole() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: NumericHistory())
+        let walk = try session.createLogVariable(name: "Walk", kind: .yesNo, startDay: day(0))
+        let load = try session.createQuantity(name: "Load", unit: "W", defaultText: "0", effectiveDay: day(0))
+        for index in 0..<40 {
+            session.editQuantity(load.id, on: day(index), text: String(index % 5))
+            session.editTypedValue(walk.id, on: day(index), value: .yesNo(true))
+        }
+        let constant = await session.runNumericAnalysis(inputs: [.log(load.id)], output: .log(walk.id))
+        #expect(constant.issue == .inadequateVariation)
+        #expect(constant.limitingVariable?.id == .log(walk.id))
+        for index in 0..<7 { session.editTypedValue(walk.id, on: day(index), value: .yesNo(false)) }
+        for (input, output) in [(walk.id, load.id), (load.id, walk.id)] {
+            let sparse = await session.runNumericAnalysis(inputs: [.log(input)], output: .log(output))
+            #expect(sparse.issue == .sparseYesNo)
+            #expect(sparse.limitingVariable?.id == .log(walk.id))
+            #expect(sparse.confidence == .insufficient)
+            #expect(sparse.effects.isEmpty)
+        }
+        session.editTypedValue(walk.id, on: day(7), value: .yesNo(false))
+        let enough = await session.runNumericAnalysis(inputs: [.log(load.id)], output: .log(walk.id))
+        #expect(enough.effects.count == 1)
+    }
+
     @Test func reportsTooLittleVariationWhenAlmostAllRecordedCountsMatch() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -14,13 +14,21 @@ public struct AnalysisVariable: Identifiable, Hashable, Sendable {
     public let id: ID
     public let name: String
     public let unit: String?
-    public let isCount: Bool
+    enum Kind { case numeric, count, yesNo }
+    let kind: Kind
+    public var isCount: Bool { kind == .count }
+    public var isYesNo: Bool { kind == .yesNo }
+    var supportsAnalysis: Bool { unit != nil || isYesNo }
 
     public init(id: ID, name: String, unit: String? = nil, isCount: Bool = false) {
+        self.init(id: id, name: name, unit: unit, kind: isCount ? .count : .numeric)
+    }
+
+    init(id: ID, name: String, unit: String? = nil, kind: Kind) {
         self.id = id
         self.name = name
         self.unit = unit
-        self.isCount = isCount
+        self.kind = kind
     }
 
     public static func matching(_ query: String, in catalog: [Self]) -> [Self] {

@@ -1,0 +1,32 @@
+[
+  {
+    "pr": 46,
+    "title": "feat: support yes/no variables in ordinary analyses",
+    "sha": "8607db4",
+    "time": "2026-12-05T13:49:57.379Z"
+  },
+  {
+    "pr": 45,
+    "title": "feat: validate count associations in ordinary analyses",
+    "sha": "85cb537",
+    "time": "2026-12-02T19:17:09.757Z"
+  },
+  {
+    "pr": 44,
+    "title": "feat: show adjusted associations for selected inputs",
+    "sha": "d32256d",
+    "time": "2026-12-02T16:45:23.109Z"
+  },
+  {
+    "pr": 43,
+    "title": "feat: run full-history numeric analyses",
+    "sha": "44fbfae",
+    "time": "2026-12-02T15:06:06.697Z"
+  },
+  {
+    "pr": 42,
+    "title": "feat: choose Apple Health sources in Settings",
+    "sha": "6cd1e3c",
+    "time": "2026-12-01T16:49:51.841Z"
+  }
+]

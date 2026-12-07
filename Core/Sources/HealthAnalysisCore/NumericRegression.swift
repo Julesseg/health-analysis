@@ -8,6 +8,7 @@ enum NumericRegression {
 
     struct Fit {
         let effects: [Effect]
+        let singleTransitionVariable: String?
         let effectiveDays: Int
         let dependenceLag: Int
         let relativeHalfWidth: Double
@@ -20,24 +21,29 @@ enum NumericRegression {
     }
 
     static func minimumObservations(inputCount: Int) -> Int { max(30, 8 * (inputCount + 1)) }
-    static let minimumCountVariationDays = 8
+    static let minimumVariationDays = 8
 
-    static func fit(rows: [[Double]], output: [Double], days: [Int], inputCount: Int, countColumns: Set<Int>) -> Result {
+    static func fit(rows: [[Double]], output: [Double], days: [Int], inputs: [AnalysisVariable], outputVariable: AnalysisVariable) -> Result {
+        let inputCount = inputs.count
         let n = rows.count
         guard !Task.isCancelled else { return .unavailable(.cancelled) }
         guard n >= minimumObservations(inputCount: inputCount) else { return .unavailable(.insufficientObservations) }
         guard let response = Centered(output) else { return .unavailable(.inadequateVariation, limitingColumn: inputCount) }
-        if countColumns.contains(inputCount), hasSparseCounts(output) {
-            return .unavailable(.sparseCounts, limitingColumn: inputCount)
+        if let issue = sparseIssue(for: outputVariable, values: output) {
+            return .unavailable(issue, limitingColumn: inputCount)
         }
+        var singleTransition = outputVariable.isYesNo && switchesOnlyOnce(output) ? outputVariable.name : nil
         var terms: [Centered] = []
         for column in 0..<inputCount {
             let values = rows.map { $0[column] }
             guard let term = Centered(values) else {
                 return .unavailable(.inadequateVariation, limitingColumn: column)
             }
-            if countColumns.contains(column), hasSparseCounts(values) {
-                return .unavailable(.sparseCounts, limitingColumn: column)
+            if let issue = sparseIssue(for: inputs[column], values: values) {
+                return .unavailable(issue, limitingColumn: column)
+            }
+            if singleTransition == nil, inputs[column].isYesNo, switchesOnlyOnce(values) {
+                singleTransition = inputs[column].name
             }
             terms.append(term)
         }
@@ -93,19 +99,66 @@ enum NumericRegression {
             let scale = response.length / terms[index].length
             let estimate = beta * scale
             let uncertainty = halfWidth * scale
-            let lower = estimate - uncertainty
-            let upper = estimate + uncertainty
+            var lower = estimate - uncertainty
+            var upper = estimate + uncertainty
             guard estimate.isFinite, lower.isFinite, upper.isFinite else { return .unavailable(.inadequateVariation) }
+            if outputVariable.isYesNo {
+                if inputCount == 1, inputs[index].isYesNo {
+                    let score = binaryDifferenceInterval(rows: rows, output: output)
+                    lower = max(-1, min(lower, score.lowerBound))
+                    upper = min(1, max(upper, score.upperBound))
+                    relativeHalfWidth = max(relativeHalfWidth, max(estimate - lower, upper - estimate) / scale)
+                } else if lower == upper {
+                    return .unavailable(.binaryUncertaintyUnavailable)
+                }
+            }
             effects.append(Effect(estimate: estimate, interval: lower...upper))
         }
-        let chart = inputCount == 1 ? chart(rows: rows, output: output, x: terms[0], y: response, slope: effects[0].estimate) : nil
-        return .estimated(Fit(effects: effects, effectiveDays: effectiveDays, dependenceLag: maxLag,
+        let showChart = inputCount == 1 && !inputs[0].isYesNo && !outputVariable.isYesNo
+        let chart = showChart ? chart(rows: rows, output: output, x: terms[0], y: response, slope: effects[0].estimate) : nil
+        return .estimated(Fit(effects: effects, singleTransitionVariable: singleTransition, effectiveDays: effectiveDays, dependenceLag: maxLag,
                               relativeHalfWidth: relativeHalfWidth, chart: chart))
     }
 
-    private static func hasSparseCounts(_ values: [Double]) -> Bool {
+    private static func binaryDifferenceInterval(rows: [[Double]], output: [Double]) -> ClosedRange<Double> {
+        var yesDays = 0.0
+        var yesEvents = 0.0
+        var noEvents = 0.0
+        for index in rows.indices {
+            if rows[index][0] == 1 {
+                yesDays += 1
+                yesEvents += output[index]
+            } else {
+                noEvents += output[index]
+            }
+        }
+        let noDays = Double(rows.count) - yesDays
+        func wilson(_ p: Double, days: Double) -> ClosedRange<Double> {
+            let z = 1.96
+            let correction = z * z / days
+            let center = p + correction / 2
+            let radius = z * sqrt((p * (1 - p) + correction / 4) / days)
+            return ((center - radius) / (1 + correction))...((center + radius) / (1 + correction))
+        }
+        let yes = yesEvents / yesDays
+        let no = noEvents / noDays
+        let yesBounds = wilson(yes, days: yesDays)
+        let noBounds = wilson(no, days: noDays)
+        let lower = yes - no - hypot(yes - yesBounds.lowerBound, noBounds.upperBound - no)
+        let upper = yes - no + hypot(yesBounds.upperBound - yes, no - noBounds.lowerBound)
+        return lower...upper
+    }
+
+    private static func switchesOnlyOnce(_ values: [Double]) -> Bool {
+        guard let first = values.first, let change = values.firstIndex(where: { $0 != first }) else { return false }
+        return !values[change...].contains(first)
+    }
+
+    private static func sparseIssue(for variable: AnalysisVariable, values: [Double]) -> NumericAnalysisResult.Issue? {
+        guard variable.isCount || variable.isYesNo else { return nil }
         let frequencies = values.reduce(into: [Double: Int]()) { $0[$1, default: 0] += 1 }
-        return values.count - (frequencies.values.max() ?? 0) < minimumCountVariationDays
+        guard values.count - (frequencies.values.max() ?? 0) < minimumVariationDays else { return nil }
+        return variable.isYesNo ? .sparseYesNo : .sparseCounts
     }
 
     private struct Centered {

@@ -52,7 +52,7 @@ public struct AnalysisHealthReport: Identifiable, Sendable {
 public struct NumericAnalysisResult: Sendable {
     public enum Issue: String, Encodable, Sendable {
         case invalidSelection, logUnavailable, unsupportedVariables
-        case healthReadFailed, insufficientObservations, inadequateVariation, sparseCounts, indistinguishableInputs, cancelled
+        case healthReadFailed, insufficientObservations, inadequateVariation, sparseCounts, sparseYesNo, binaryUncertaintyUnavailable, indistinguishableInputs, cancelled
     }
 
     public let inputs: [AnalysisVariable]
@@ -68,8 +68,10 @@ public struct NumericAnalysisResult: Sendable {
     public let export: NumericAnalysisExport?
     public let health: [AnalysisHealthReport]
 
+    public var singleTransitionVariable: String? { export?.evidence?.singleTransitionVariable }
     public var minimumObservations: Int { NumericRegression.minimumObservations(inputCount: inputs.count) }
-    public var minimumCountVariationDays: Int { NumericRegression.minimumCountVariationDays }
+    public var minimumVariationDays: Int { NumericRegression.minimumVariationDays }
+    public var minimumCountVariationDays: Int { minimumVariationDays }
 
     init(
         inputs: [AnalysisVariable], output: AnalysisVariable?, coverage: NumericAnalysisCoverage? = nil, effects: [NumericAnalysisEffect] = [],
@@ -206,9 +208,8 @@ actor NumericAnalysisWorker {
                       .init(slope: $0.estimate, lower95: $0.interval.lowerBound, upper95: $0.interval.upperBound)
                   } ?? [], chart: fit?.chart)
         }
-        let countColumns = Set(variables.indices.filter { variables[$0].isCount })
         switch NumericRegression.fit(rows: rows.map(\.inputs), output: rows.map(\.output), days: calendarDays,
-                                     inputCount: inputs.count, countColumns: countColumns) {
+                                     inputs: inputs, outputVariable: output) {
         case .unavailable(let issue, let limitingColumn):
             return .init(inputs: inputs, output: output, coverage: coverage, issue: issue, health: healthReports,
                          export: export(confidence: .insufficient, issue: issue),
@@ -217,16 +218,16 @@ actor NumericAnalysisWorker {
             let overlap = Double(count) / Double(max(span, outputSeries.count))
             let defaultShare = Double(withDefaults) / Double(count)
             let confidence: AnalysisConfidence
-            switch (fit.effectiveDays, overlap, defaultShare, fit.relativeHalfWidth) {
-            case (80..., 0.80..., ...0.10, ...0.25): confidence = .high
-            case (30..., 0.50..., ...0.30, ...0.50): confidence = .moderate
+            switch (fit.singleTransitionVariable, fit.effectiveDays, overlap, defaultShare, fit.relativeHalfWidth) {
+            case (nil, 80..., 0.80..., ...0.10, ...0.25): confidence = .high
+            case (nil, 30..., 0.50..., ...0.30, ...0.50): confidence = .moderate
             default: confidence = .low
             }
             let effects = zip(inputs, fit.effects).map { input, effect in
                 NumericAnalysisEffect(input: input, estimate: effect.estimate, interval: effect.interval)
             }
             let evidence = NumericAnalysisExport.Evidence(
-                effectiveDays: fit.effectiveDays, maximumLagDays: fit.dependenceLag, coverageFraction: overlap,
+                singleTransitionVariable: fit.singleTransitionVariable, effectiveDays: fit.effectiveDays, maximumLagDays: fit.dependenceLag, coverageFraction: overlap,
                 confirmedDefaultFraction: defaultShare, maximumStandardizedIntervalHalfWidth: fit.relativeHalfWidth
             )
             return .init(inputs: inputs, output: output, coverage: coverage, effects: effects, confidence: confidence,
@@ -239,10 +240,7 @@ actor NumericAnalysisWorker {
         guard let log, !ids.isEmpty else { return [:] }
         var result: [UUID: Series] = [:]
         let quantities = Dictionary(uniqueKeysWithValues: log.quantities.filter { ids.contains($0.id) }.map { ($0.id, $0) })
-        let counts = Dictionary(uniqueKeysWithValues: (log.typed?.variables ?? []).compactMap { variable in
-            if ids.contains(variable.id), case .count = variable.kind { return (variable.id, variable.startDay) }
-            return nil
-        } as [(UUID, LogDay)])
+        let typedVariables = Dictionary(uniqueKeysWithValues: (log.typed?.variables ?? []).filter { ids.contains($0.id) }.map { ($0.id, $0) })
         func add(day: LogDay, id: UUID, value: Double, confirmed: Bool) {
             guard value.isFinite else { return }
             if confirmed, result[id]?.asOutput[day] != nil { return }
@@ -261,8 +259,13 @@ actor NumericAnalysisWorker {
             for (day, values) in entries {
                 if Task.isCancelled { return [:] }
                 for (id, value) in values {
-                    if let start = counts[id], day >= start, case .count(let count) = value {
+                    guard let variable = typedVariables[id], day >= variable.startDay else { continue }
+                    switch (variable.kind, value) {
+                    case (.yesNo, .yesNo(let yes)):
+                        add(day: day, id: id, value: yes ? 1 : 0, confirmed: confirmed)
+                    case (.count, .count(let count)):
                         add(day: day, id: id, value: Double(count), confirmed: confirmed)
+                    default: continue
                     }
                 }
             }

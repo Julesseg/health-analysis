@@ -4,11 +4,13 @@ public struct NumericAnalysisExport: Encodable, Sendable {
     struct Variable: Encodable {
         let name: String
         let unit: String?
+        let isYesNo: Bool?
         let source: String
 
         init(_ variable: AnalysisVariable) {
             name = variable.name
             unit = variable.unit
+            isYesNo = variable.isYesNo ? true : nil
             switch variable.id {
             case .health: source = "Apple Health"
             case .log: source = "Daily Log"
@@ -31,6 +33,7 @@ public struct NumericAnalysisExport: Encodable, Sendable {
     }
 
     struct Evidence: Encodable {
+        let singleTransitionVariable: String?
         let effectiveDays: Int
         let maximumLagDays: Int
         let coverageFraction: Double

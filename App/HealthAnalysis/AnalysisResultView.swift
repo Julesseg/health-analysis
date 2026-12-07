@@ -24,8 +24,8 @@ struct AnalysisResultView: View {
     var body: some View {
         List {
             Section {
-                if result.inputs.count == 1, let effect = result.effects.first {
-                    Text(effect.conclusion)
+                if result.inputs.count == 1, let effect = result.effects.first, let output = result.output {
+                    Text(conclusion(effect, output: output))
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("analysis-conclusion")
@@ -44,6 +44,9 @@ struct AnalysisResultView: View {
                             .foregroundStyle(.secondary)
                     } else if issue == .inadequateVariation {
                         Text("Choose a variable that changes across the aligned dates.")
+                            .foregroundStyle(.secondary)
+                    } else if issue == .sparseYesNo {
+                        Text("Need at least \(result.minimumVariationDays) aligned Yes days and \(result.minimumVariationDays) aligned No days.")
                             .foregroundStyle(.secondary)
                     } else if issue == .sparseCounts {
                         Text("Need at least \(result.minimumCountVariationDays) aligned days with a value other than the most common count. Recorded zeros count. Missing days don’t.")
@@ -80,13 +83,13 @@ struct AnalysisResultView: View {
                                 .font(.headline)
                                 .accessibilityAddTraits(.isHeader)
                             if result.inputs.count > 1 {
-                                Text(effect.conclusion)
+                                Text(conclusion(effect, output: output))
                                     .font(.subheadline)
                                     .accessibilityIdentifier("analysis-conclusion")
                             }
-                            Text("\(number(effect.estimate)) \(output.unit ?? "") per \(effect.input.unit ?? "")")
+                            Text(effectLabel(effect, output: output))
                                 .accessibilityIdentifier("analysis-effect")
-                            Text("Approx. 95% interval: \(number(effect.interval.lowerBound)) to \(number(effect.interval.upperBound))")
+                            Text(intervalLabel(effect.interval, output: output))
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                             if effect.interval.contains(0), effect.interval.lowerBound < effect.interval.upperBound {
@@ -144,6 +147,9 @@ struct AnalysisResultView: View {
             if let days = result.effectiveDays, let lag = result.dependenceLag {
                 Section("About this confidence") {
                     LabeledContent("Effective days (estimate)", value: days.formatted())
+                    if let variable = result.singleTransitionVariable {
+                        Text("\(variable) changed between Yes and No only once across the aligned dates. The comparison may reflect other changes over time, so confidence is low.")
+                    }
                     Text("A small or near-zero association can have high confidence when its estimate is precise.")
                     Text("The grade considers overlap, confirmed defaults, and interval width. Uncertainty accounts for dependence up to \(lag) calendar days.")
                         .foregroundStyle(.secondary)
@@ -190,6 +196,37 @@ struct AnalysisResultView: View {
                     .disabled(!canRun)
             }
         }
+    }
+
+    private func effectLabel(_ effect: NumericAnalysisEffect, output: AnalysisVariable) -> LocalizedStringKey {
+        let value = number(effect.estimate * (output.isYesNo ? 100 : 1))
+        if output.isYesNo {
+            if effect.input.isYesNo { return "\(value) percentage points for Yes versus No" }
+            return "\(value) percentage points per \(effect.input.unit ?? "")"
+        }
+        if effect.input.isYesNo { return "\(value) \(output.unit ?? "") for Yes versus No" }
+        return "\(value) \(output.unit ?? "") per \(effect.input.unit ?? "")"
+    }
+
+    private func intervalLabel(_ interval: ClosedRange<Double>, output: AnalysisVariable) -> LocalizedStringKey {
+        if output.isYesNo {
+            return "Approx. 95% interval: \(number(100 * interval.lowerBound)) to \(number(100 * interval.upperBound)) percentage points"
+        }
+        return "Approx. 95% interval: \(number(interval.lowerBound)) to \(number(interval.upperBound))"
+    }
+
+    private func conclusion(_ effect: NumericAnalysisEffect, output: AnalysisVariable) -> LocalizedStringKey {
+        if output.isYesNo {
+            if effect.interval.lowerBound > 0 { return "Higher estimated chance of Yes for \(output.name)" }
+            if effect.interval.upperBound < 0 { return "Lower estimated chance of Yes for \(output.name)" }
+            return "No clear difference in the chance of Yes for \(output.name)"
+        }
+        if effect.input.isYesNo {
+            if effect.interval.lowerBound > 0 { return "Higher \(output.name) for \(effect.input.name) Yes versus No" }
+            if effect.interval.upperBound < 0 { return "Lower \(output.name) for \(effect.input.name) Yes versus No" }
+            return "No clear difference in \(output.name) for \(effect.input.name) Yes versus No"
+        }
+        return effect.conclusion
     }
 
     private func chartSection(_ data: NumericAnalysisChart, input: AnalysisVariable, output: AnalysisVariable) -> some View {
@@ -250,6 +287,9 @@ struct AnalysisResultView: View {
             if issue == .inadequateVariation {
                 return "\(variableLabel(variable)) doesn’t vary enough across the aligned dates."
             }
+            if issue == .sparseYesNo {
+                return "Too few Yes or No days for \(variableLabel(variable))."
+            }
             if issue == .sparseCounts {
                 return "Too little count variation in \(variableLabel(variable))."
             }
@@ -290,10 +330,12 @@ private extension NumericAnalysisResult.Issue {
         switch self {
         case .invalidSelection: "Choose at least one Input and a different Output."
         case .logUnavailable: "Couldn’t open the daily log."
-        case .unsupportedVariables: "This analysis needs numeric variables. Choose quantities or counts."
+        case .unsupportedVariables: "Choose quantities, counts, or yes/no variables for this analysis."
         case .healthReadFailed: "Couldn’t read the selected Apple Health measurements."
         case .insufficientObservations: "There aren’t enough aligned observations to estimate an association."
         case .inadequateVariation: "At least one selected variable doesn’t vary enough across the aligned dates."
+        case .sparseYesNo: "There are too few Yes or No days to estimate an association."
+        case .binaryUncertaintyUnavailable: "These Inputs leave too little variation to estimate uncertainty for the yes/no Output."
         case .sparseCounts: "At least one count is too sparse to estimate an association."
         case .indistinguishableInputs: "The selected Inputs vary too closely together to distinguish their associations."
         case .cancelled: "The analysis didn’t finish. Run it again to retry."

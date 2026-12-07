@@ -32,7 +32,7 @@ struct NumericAnalysisTests {
         #expect(reverse.coverage?.observations == 31)
         #expect(reverse.coverage?.firstDay == day(76))
         let reverseEffect = try #require(reverse.effects.first)
-        #expect(reverseEffect.estimate < 0)
+        #expect(abs(reverseEffect.estimate + 885.0 / 73) < 1e-10)
     }
 
     @Test func ordersSameDayClockInputsInTheirEnteredZonesAcrossTravelAndDST() async throws {
@@ -106,6 +106,30 @@ struct NumericAnalysisTests {
         let result = await session.runNumericAnalysis(inputs: [.log(caffeine.id)], output: .health("resting"))
         #expect(result.coverage?.observations == 1)
         #expect(result.coverage?.firstDay == day(2))
+    }
+
+    @Test func declinesAmbiguousHalfDayAndSparseClockComparisons() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: NumericHistory())
+        let timing = try session.createLogVariable(name: "Sleep time", kind: .time, startDay: day(0))
+        let load = try session.createQuantity(name: "Load", unit: "kg", defaultText: "0", effectiveDay: day(0))
+        for index in 0..<32 {
+            let time = LocalTime(rawValue: index.isMultiple(of: 2) ? 420 : 1_140)!
+            session.editTypedValue(timing.id, on: day(index), value: .time(time))
+            session.editQuantity(load.id, on: day(index), text: String(index % 3))
+        }
+        for (input, output) in [(timing.id, load.id), (load.id, timing.id)] {
+            let result = await session.runNumericAnalysis(inputs: [.log(input)], output: .log(output))
+            #expect(result.issue == .ambiguousClockRange)
+            #expect(result.limitingVariable?.id == .log(timing.id))
+            #expect(result.confidence == .insufficient)
+        }
+        for index in 0..<32 {
+            session.editTypedValue(timing.id, on: day(index), value: .time(LocalTime(rawValue: index < 7 ? 30 : 1_410)!))
+        }
+        let sparse = await session.runNumericAnalysis(inputs: [.log(timing.id)], output: .log(load.id))
+        #expect(sparse.issue == .sparseClock)
     }
 
     @Test func comparesUnorderedCategoriesWithoutFittingAnOrdinalTrend() async throws {

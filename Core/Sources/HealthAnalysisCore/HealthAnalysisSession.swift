@@ -432,7 +432,7 @@ extension HealthAnalysisSession {
         guard var updated = log, var typed = updated.typed else { return }
         do {
             let previous = typed.observation(for: key.variableID, on: key.day)?.value
-            if typed.entries[key.day]?[key.variableID] != value || (value == nil && previous != nil) {
+            if typed.entries[key.day]?[key.variableID] != value {
                 if value?.localTime != nil, typed.clockZones?[key.day]?[key.variableID] == nil {
                     typed.recordClockZone(analysisTimeZone, for: key.variableID, on: key.day)
                 } else if previous?.localTime != nil, value == nil {

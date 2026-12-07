@@ -80,6 +80,7 @@ public struct NumericAnalysisResult: Sendable {
         case invalidSelection, logUnavailable, unsupportedVariables
         case healthReadFailed, insufficientObservations, inadequateVariation, sparseCounts, sparseYesNo, sparseRating
         case binaryUncertaintyUnavailable, ratingUncertaintyUnavailable, ratingContrastOutOfRange, indistinguishableInputs, cancelled
+        case ambiguousClockRange, sparseClock
         case sparseCategory, categoryUncertaintyUnavailable, categoryContrastOutOfRange
     }
 
@@ -426,9 +427,12 @@ actor NumericAnalysisWorker {
         }
         for (day, summary) in outputBuckets {
             let value = summary.value(using: method)
-            if value.isFinite, let zone = summary.earliestZone {
-                let previous = LogDay(summary.earliestStart, timeZone: zone).previous
-                result.asOutput[day] = DailyValue(value: value, behaviorDay: previous, healthStart: summary.earliestStart)
+            guard value.isFinite, let zone = summary.earliestZone else { continue }
+            calendar.timeZone = zone
+            let anchor = calendar.startOfDay(for: summary.earliestStart)
+            if let previous = calendar.date(byAdding: .day, value: -1, to: anchor) {
+                result.asOutput[day] = DailyValue(value: value, behaviorDay: LogDay(previous, timeZone: zone),
+                                                  healthStart: summary.earliestStart)
             }
         }
         return result

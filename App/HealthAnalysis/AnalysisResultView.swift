@@ -56,6 +56,9 @@ struct AnalysisResultView: View {
                     } else if issue == .sparseRating {
                         Text("Need at least \(result.minimumVariationDays) aligned days with a rating other than the most common one.")
                             .foregroundStyle(.secondary)
+                    } else if issue == .sparseClock {
+                        Text("Need at least \(result.minimumVariationDays) aligned days outside the most frequent time.")
+                            .foregroundStyle(.secondary)
                     } else if issue == .sparseCategory {
                         Text("Need at least \(result.minimumVariationDays) aligned days in each observed category.")
                             .foregroundStyle(.secondary)
@@ -125,6 +128,9 @@ struct AnalysisResultView: View {
                 } footer: {
                     if output.isCount {
                         Text("The estimates describe best-fit differences in daily counts, not predictions for individual days.")
+                    }
+                    if output.isClockTime || result.inputs.contains(where: \.isClockTime) {
+                        Text("Clock differences follow the observed times across midnight. A positive timing difference means later on the local clock.")
                     }
                     if usesRatings {
                         Text("Rating levels follow their recorded order. Tied days share a percentile, and steps between levels don’t have to be equal.")
@@ -197,8 +203,15 @@ struct AnalysisResultView: View {
                         switch output.id {
                         case .health:
                             Text("For each output date, the Inputs use the complete local day before the earliest reading began.")
+                            if result.inputs.contains(where: \.isClockTime) {
+                                Text("Health readings use their recorded zone or the common zone of the clock entries. Days with uncertain timing are excluded.")
+                            }
                         case .log:
-                            Text("The Inputs and Output use the same local day.")
+                            if output.isClockTime {
+                                Text("Clock Inputs must precede the Output on its local day. Apple Health Inputs include only readings completed by that time. Untimed Log Inputs use the previous complete day. Days with uncertain event order are excluded.")
+                            } else {
+                                Text("The Inputs and Output use the same local day.")
+                            }
                         }
                     }
                 }
@@ -278,6 +291,7 @@ struct AnalysisResultView: View {
         let unit = effectUnit(output, effect: effect)
         if let comparison = effect.categoryComparison { return "\(value) \(unit) for \(comparison.group.label) versus \(comparison.reference.label)" }
         if let (higher, lower) = ratingEndpoints(effect) { return "\(value) \(unit) for \(higher) versus \(lower)" }
+        if effect.input.isClockTime { return "\(value) \(unit) per hour later" }
         if effect.input.isYesNo { return "\(value) \(unit) for Yes versus No" }
         return "\(value) \(unit) per \(effect.input.unit ?? "")"
     }
@@ -287,6 +301,7 @@ struct AnalysisResultView: View {
     }
 
     private func effectUnit(_ output: AnalysisVariable, effect: NumericAnalysisEffect) -> String {
+        if output.isClockTime { return String(localized: "minutes") }
         if output.ratingLevels != nil { return String(localized: "percentile points") }
         if output.isYesNo || effect.outputCategory != nil { return String(localized: "percentage points") }
         return output.unit ?? ""
@@ -297,6 +312,9 @@ struct AnalysisResultView: View {
         let lower = number(scale * effect.interval.lowerBound)
         let upper = number(scale * effect.interval.upperBound)
         let unit = effectUnit(output, effect: effect)
+        if effect.input.isClockTime {
+            return "Approx. 95% interval: \(lower) to \(upper) \(unit) per hour later"
+        }
         if let inputUnit = effect.input.unit {
             return "Approx. 95% interval: \(lower) to \(upper) \(unit) per \(inputUnit)"
         }
@@ -316,12 +334,18 @@ struct AnalysisResultView: View {
             comparison = String(localized: "with \(input) recorded as \(groups.group.label) versus \(groups.reference.label)")
         } else if let (higher, lower) = ratingEndpoints(effect) {
             comparison = String(localized: "for \(input) rated \(higher) versus \(lower)")
+        } else if effect.input.isClockTime {
+            comparison = String(localized: "with later \(input)")
         } else if effect.input.isYesNo {
             comparison = String(localized: "on \(input) Yes days versus No days")
         } else {
             comparison = String(localized: "with higher \(input)")
         }
         if effect.isWellSupportedNearZero(confidence: result.confidence) { return "Small estimated difference in \(outcome) \(comparison)" }
+        if output.isClockTime {
+            if effect.interval.lowerBound > 0 { return "Later \(outcome) \(comparison)" }
+            if effect.interval.upperBound < 0 { return "Earlier \(outcome) \(comparison)" }
+        }
         if effect.interval.lowerBound > 0 { return "Higher \(outcome) \(comparison)" }
         if effect.interval.upperBound < 0 { return "Lower \(outcome) \(comparison)" }
         return "Uncertain difference in \(outcome) \(comparison)"
@@ -373,23 +397,35 @@ struct AnalysisResultView: View {
         let outputLevels = chartLevels(output)
         let inputTicks = Array(Set(data.observed.map(\.input))).sorted()
         let outputTicks = Array(Set(data.observed.map(\.output))).sorted()
+        func inputValue(_ value: Double) -> String {
+            input.isClockTime ? clockLabel(minutes: value * 60) : chartValue(value, levels: inputLevels)
+        }
+        func outputValue(_ value: Double) -> String {
+            output.isClockTime ? clockLabel(minutes: value) : chartValue(value, levels: outputLevels)
+        }
         return Section(data.fitted.isEmpty ? "Observed ratings" : "Observed and fitted") {
             let chart = Chart {
                 ForEach(data.observed) { point in
                     PointMark(x: .value(inputLabel, point.input), y: .value(outputLabel, point.output))
                         .foregroundStyle(by: .value("Series", "Observed days"))
                         .accessibilityLabel("Observed day")
-                        .accessibilityValue("\(inputLabel), \(chartValue(point.input, levels: inputLevels)). \(outputLabel), \(chartValue(point.output, levels: outputLevels)).")
+                        .accessibilityValue("\(inputLabel), \(inputValue(point.input)). \(outputLabel), \(outputValue(point.output)).")
                 }
                 ForEach(data.fitted) { point in
                     LineMark(x: .value(inputLabel, point.input), y: .value(outputLabel, point.output))
                         .foregroundStyle(by: .value("Series", "Fitted association"))
                         .accessibilityLabel("Fitted estimate")
-                        .accessibilityValue("\(inputLabel), \(number(point.input)). \(outputLabel), \(number(point.output)).")
+                        .accessibilityValue("\(inputLabel), \(inputValue(point.input)). \(outputLabel), \(outputValue(point.output)).")
                 }
             }
             .chartXAxis {
-                if let inputLevels {
+                if input.isClockTime {
+                    AxisMarks(values: .automatic(desiredCount: 4)) { tick in
+                        AxisGridLine()
+                        AxisTick()
+                        if let value = tick.as(Double.self) { AxisValueLabel(inputValue(value)) }
+                    }
+                } else if let inputLevels {
                     AxisMarks(values: inputTicks) { value in
                         AxisGridLine()
                         AxisTick()
@@ -400,7 +436,13 @@ struct AnalysisResultView: View {
                 }
             }
             .chartYAxis {
-                if let outputLevels {
+                if output.isClockTime {
+                    AxisMarks(values: .automatic(desiredCount: 4)) { tick in
+                        AxisGridLine()
+                        AxisTick()
+                        if let value = tick.as(Double.self) { AxisValueLabel(outputValue(value)) }
+                    }
+                } else if let outputLevels {
                     AxisMarks(values: outputTicks) { value in
                         AxisGridLine()
                         AxisTick()
@@ -460,6 +502,11 @@ struct AnalysisResultView: View {
         return variable.ratingLevels
     }
 
+    private func clockLabel(minutes: Double) -> String {
+        Date(timeIntervalSinceReferenceDate: minutes.rounded() * 60)
+            .formatted(Date.FormatStyle(time: .shortened, locale: locale, timeZone: .gmt))
+    }
+
     private func chartValue(_ value: Double, levels: [String]?) -> String {
         if let levels, levels.indices.contains(Int(value)) { return levels[Int(value)] }
         return number(value)
@@ -504,6 +551,12 @@ struct AnalysisResultView: View {
             if issue == .sparseRating {
                 return "Too little rating variation in \(variableLabel(variable))."
             }
+            if issue == .ambiguousClockRange {
+                return "The aligned times for \(variableLabel(variable)) span half a day or more. An earlier-to-later comparison is ambiguous."
+            }
+            if issue == .sparseClock {
+                return "Too few aligned days differ from the most frequent time for \(variableLabel(variable))."
+            }
             if issue == .sparseCategory {
                 return "Too few days in a category for \(variableLabel(variable))."
             }
@@ -536,7 +589,7 @@ private extension NumericAnalysisResult.Issue {
         switch self {
         case .invalidSelection: "Choose at least one Input and a different Output."
         case .logUnavailable: "Couldn’t open the daily log."
-        case .unsupportedVariables: "Choose quantities, counts, yes/no variables, ratings, or Daily Log categories for this analysis."
+        case .unsupportedVariables: "Choose quantities, counts, yes/no variables, ratings, Daily Log categories, or times of day for this analysis."
         case .healthReadFailed: "Couldn’t read the selected Apple Health measurements."
         case .insufficientObservations: "There aren’t enough aligned observations to estimate an association."
         case .inadequateVariation: "At least one selected variable doesn’t vary enough across the aligned dates."
@@ -546,6 +599,8 @@ private extension NumericAnalysisResult.Issue {
         case .sparseRating: "At least one rating varies too little to estimate an association."
         case .ratingUncertaintyUnavailable: "These aligned days leave too little variation to estimate rating uncertainty."
         case .ratingContrastOutOfRange: "The fitted rating comparison falls outside the possible range. Try a different selection."
+        case .ambiguousClockRange: "Clock times must fit within a span shorter than 12 hours."
+        case .sparseClock: "At least one time of day varies too little across aligned dates."
         case .sparseCategory: "At least one category has too few aligned days to estimate an association."
         case .categoryUncertaintyUnavailable: "These aligned days leave too little variation to estimate category uncertainty."
         case .categoryContrastOutOfRange: "The fitted category comparison falls outside the possible range. Try a different selection."

@@ -5,6 +5,7 @@ public struct NumericAnalysisExport: Encodable, Sendable {
         let name: String
         let unit: String?
         let isYesNo: Bool?
+        let isClockTime: Bool?
         let ratingLevels: [String]?
         let categoryOptions: [LogOption]?
         let source: String
@@ -12,6 +13,7 @@ public struct NumericAnalysisExport: Encodable, Sendable {
         init(_ variable: AnalysisVariable) {
             name = variable.name
             unit = variable.unit
+            isClockTime = variable.isClockTime ? true : nil
             isYesNo = variable.isYesNo ? true : nil
             ratingLevels = variable.ratingLevels
             categoryOptions = variable.categoryOptions

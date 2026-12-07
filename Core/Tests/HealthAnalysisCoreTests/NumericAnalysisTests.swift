@@ -28,6 +28,8 @@ struct NumericAnalysisTests {
         let input = try session.createQuantity(name: "Activity", unit: "min", defaultText: "0", effectiveDay: day(0))
         for i in 0..<120 { session.editQuantity(input.id, on: day(i), text: String(i % 7)) }
         await reader.replace((0..<120).map { reading($0 + 1, value: Double(50 + 2 * ($0 % 7))) })
+        await session.refreshSavedAnalysesIfNeeded(now: date(120))
+        #expect(await reader.probes.isEmpty)
         #expect(await reader.requests.isEmpty)
         let report = await session.discover(now: date(121))
         let question = AnalysisConfiguration(inputs: [.log(input.id)], output: .health("resting"))
@@ -39,10 +41,18 @@ struct NumericAnalysisTests {
         #expect(session.savedAnalyses?.isEmpty == true)
         let title = session.defaultAnalysisTitle(for: question)
         try session.saveAnalysis(title: title, configuration: question, run: suggestion.run)
-        let saved = try #require(open(store, reader: reader).savedAnalyses?.first)
+        let reopened = open(store, reader: reader)
+        let saved = try #require(reopened.savedAnalyses?.first)
         #expect(saved.configuration == question)
         #expect(saved.title == "Resting heart rate by Activity")
         #expect(saved.lastRun?.completedAt == suggestion.run.completedAt)
+        await reader.replace((0..<120).map { reading($0 + 1, value: Double(50 + 3 * ($0 % 7))) })
+        await reopened.refreshSavedAnalysis(saved.id)
+        let updated = try #require(reopened.savedAnalyses?.first?.lastRun?.result.effects.first)
+        #expect(abs(updated.estimate - 3) < 1e-10)
+        await reopened.refreshSavedAnalysesIfNeeded(now: date(122))
+        #expect(await reader.probes == ["glucose", "resting"])
+        #expect(await reader.requests == ["resting", "resting", "resting"])
     }
 
     @Test func fitsClockTimesAcrossMidnightInEitherRoleUsingTheEnteredDays() async throws {
@@ -1070,6 +1080,7 @@ private struct ExportedReport: Decodable {
 private actor NumericHistory: DiscoveryHealthReader {
     static let source = HealthContributor(id: "watch", name: "Watch")
     private(set) var requests: [String] = []
+    private(set) var probes: [String] = []
     private var observations: [HealthObservation] = []
     private var failure: HealthReadFailure?
 
@@ -1082,7 +1093,8 @@ private actor NumericHistory: DiscoveryHealthReader {
     }
 
     func probe(_ scope: HealthReadScope, days: [DateInterval], limitPerDay: Int) -> [HealthObservation] {
-        days.flatMap { day in
+        probes.append(scope.sampleType)
+        return days.flatMap { day in
             self.observations.lazy.filter { $0.variable == scope.sampleType && $0.end >= day.start && $0.end < day.end }.prefix(limitPerDay)
         }
     }

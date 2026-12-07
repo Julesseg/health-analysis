@@ -51,9 +51,6 @@ struct DiscoveryTests {
         #expect(reads.count == Set(reads).count)
         #expect(latency < .seconds(1))
         print("Discovery fixture: 16 fields × 360 days × 160 measurements; \(await reader.sampleSize) sampled; \(reads.count * 360 * 160) full readings; \(report.screenedPairs) sampled pairs; \(report.validatedPairs) full fits; elapsed \(start.duration(to: .now)); Log save/read \(latency); max 10 ms main-actor wake delay \(largestWakeDelay)")
-        let probeCount = await reader.probed.count
-        _ = await session.runAnalysis(signal, refresh: true)
-        #expect(await reader.probed.count == probeCount)
     }
 
     @Test func rejectsAnAssociationPlantedOnlyInTheScreeningWindowAmongNullSeries() async throws {

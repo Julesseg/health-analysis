@@ -4,6 +4,136 @@ import Testing
 
 @MainActor
 struct NumericAnalysisTests {
+    @Test func comparesUnorderedCategoriesWithoutFittingAnOrdinalTrend() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let reader = NumericHistory()
+        var session = open(store, reader: reader)
+        let locations = ["Trail", "Office", "Gym", "Unused"].map { LogOption(label: $0) }
+        let moods = ["Focused", "Relaxed", "Restless"].map { LogOption(label: $0) }
+        let location = try session.createLogVariable(name: "Work location", kind: .category(locations), startDay: day(0))
+        let reversed = try session.createLogVariable(name: "Reordered location", kind: .category(locations.reversed()), startDay: day(0))
+        let mood = try session.createLogVariable(name: "Evening mood", kind: .category(moods), startDay: day(0))
+        let activity = try session.createQuantity(name: "Activity", unit: "min", defaultText: "0", effectiveDay: day(0))
+        let places = [1, 1, 1, 1, 1, 0, 0, 0, 2, 2]
+        let outcomes = [0, 0, 1, 2, 0, 0, 1, 1, 2, 1]
+        let minutes = [0, 1, 2, 3, 7, 0, 1, 3, 2, 5]
+        for index in 0..<80 {
+            let place = LogValue.option(locations[places[index % places.count]].id)
+            session.editTypedValue(location.id, on: day(index), value: place)
+            session.editTypedValue(reversed.id, on: day(index), value: place)
+            session.editTypedValue(mood.id, on: day(index), value: .option(moods[outcomes[index % outcomes.count]].id))
+            session.editQuantity(activity.id, on: day(index), text: String(minutes[index % minutes.count]))
+        }
+        session = open(store, reader: reader)
+        for variable in [location, reversed] {
+            let result = await session.runNumericAnalysis(inputs: [.log(variable.id)], output: .log(mood.id))
+            #expect(result.issue == nil)
+            #expect(result.coverage?.observations == 80)
+            #expect(result.effects.count == 6)
+            #expect(result.chart == nil)
+            #expect(Set(result.effects.map(\.id)).count == 6)
+            let groups = try #require(result.categoryGroups.first)
+            #expect(groups.reference?.id == locations[1].id)
+            #expect(groups.groups.first { $0.id == locations[3].id }?.observations == 0)
+            let focused = try #require(result.effects.first {
+                $0.categoryComparison?.group.id == locations[2].id && $0.outputCategory?.id == moods[0].id
+            })
+            #expect(focused.categoryComparison?.reference.label == "Office")
+            #expect(abs(focused.estimate + 0.6) < 1e-10)
+            #expect(abs(focused.interval.lowerBound + 0.754750238655) < 1e-8)
+            #expect(abs(focused.interval.upperBound + 0.352582036656) < 1e-8)
+            let export = try #require(result.export)
+            let json = try #require(JSONSerialization.jsonObject(with: export.jsonData()) as? [String: Any])
+            let columns = try #require(json["inputs"] as? [[String: Any]])
+            let options = try #require(columns.first?["categoryOptions"] as? [[String: String]])
+            let rows = try #require(json["rows"] as? [[String: Any]])
+            let firstRow = try #require(rows.first?["inputs"] as? [Int])
+            #expect(options[firstRow[0]]["id"] == locations[1].id.uuidString)
+        }
+        let adjusted = await session.runNumericAnalysis(inputs: [.log(location.id), .log(activity.id)], output: .log(mood.id))
+        let adjustedGroup = try #require(adjusted.effects.first {
+            $0.categoryComparison?.group.id == locations[2].id && $0.outputCategory?.id == moods[0].id
+        })
+        #expect(abs(adjustedGroup.estimate + 0.573414422242) < 1e-8)
+        #expect(abs(adjustedGroup.interval.lowerBound + 0.748989918790) < 1e-8)
+        #expect(abs(adjustedGroup.interval.upperBound + 0.397838925693) < 1e-8)
+        let adjustedActivity = try #require(adjusted.effects.first {
+            $0.input.id == .log(activity.id) && $0.outputCategory?.id == moods[0].id
+        })
+        #expect(abs(adjustedActivity.estimate + 0.029539530843) < 1e-8)
+        let aliased = await session.runNumericAnalysis(inputs: [.log(location.id), .log(reversed.id)], output: .log(mood.id))
+        #expect(aliased.issue == .indistinguishableInputs)
+    }
+
+    @Test func reportsSparseNamedGroupsInBothRolesAndCountsOnlyRecordedOrConfirmedChoices() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: NumericHistory())
+        let options = ["Office", "Home", "Travel", "Unused"].map { LogOption(label: $0) }
+        let place = try session.createLogVariable(name: "Setting", kind: .category(options),
+                                                  defaultValue: .option(options[2].id), startDay: day(0))
+        let rested = try session.createLogVariable(name: "Rested", kind: .yesNo, startDay: day(0))
+        for index in 0..<50 {
+            if index < 48 {
+                session.editTypedValue(place.id, on: day(index), value: .option(options[index < 7 ? 2 : index % 2].id))
+            }
+            session.editTypedValue(rested.id, on: day(index), value: .yesNo(index % 3 == 0))
+        }
+        for (input, output) in [(place.id, rested.id), (rested.id, place.id)] {
+            let result = await session.runNumericAnalysis(inputs: [.log(input)], output: .log(output))
+            #expect(result.issue == .sparseCategory)
+            #expect(result.limitingVariable?.id == .log(place.id))
+            #expect(result.categoryGroups[0].groups.first { $0.id == options[2].id }?.observations == 7)
+            #expect(result.coverage?.observations == 48)
+            #expect(result.effects.isEmpty)
+        }
+        session.confirmDay(day(48))
+        let result = await session.runNumericAnalysis(inputs: [.log(place.id)], output: .log(rested.id))
+        #expect(result.issue == nil)
+        #expect(result.coverage?.observations == 49)
+        #expect(result.coverage?.daysWithConfirmedDefaults == 1)
+        #expect(result.categoryGroups[0].groups.first { $0.id == options[2].id }?.observations == 8)
+    }
+
+    @Test func limitsConfidenceForCategoryComparisonsSeparatedInTime() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: NumericHistory())
+        let options = ["Office", "Studio", "Trail"].map { LogOption(label: $0) }
+        let place = try session.createLogVariable(name: "Setting", kind: .category(options), startDay: day(0))
+        let rested = try session.createLogVariable(name: "Rested", kind: .yesNo, startDay: day(0))
+        for index in 0..<80 {
+            let group = index % 4 == 0 ? 2 : (index < 40 ? 0 : 1)
+            session.editTypedValue(place.id, on: day(index), value: .option(options[group].id))
+            session.editTypedValue(rested.id, on: day(index), value: .yesNo(index % 3 == 0))
+        }
+        let result = await session.runNumericAnalysis(inputs: [.log(place.id)], output: .log(rested.id))
+        #expect(result.categoryGroups.first?.reference?.label == "Office")
+        #expect(result.effects.count == 2)
+        #expect(result.singleTransitionVariable == "Setting")
+        #expect(result.confidence == .low)
+    }
+
+    @Test func doesNotAssignHighConfidenceToAnImpreciseSmallCategoryGroup() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: NumericHistory())
+        let options = ["Home", "Away"].map { LogOption(label: $0) }
+        let place = try session.createLogVariable(name: "Setting", kind: .category(options), startDay: day(0))
+        let rested = try session.createLogVariable(name: "Rested", kind: .yesNo, startDay: day(0))
+        for index in 0..<320 {
+            let group = index % 40 == 0 ? 1 : 0
+            session.editTypedValue(place.id, on: day(index), value: .option(options[group].id))
+            session.editTypedValue(rested.id, on: day(index), value: .yesNo((index + index / 40) % 2 == 0))
+        }
+        let result = await session.runNumericAnalysis(inputs: [.log(place.id)], output: .log(rested.id))
+        let effect = try #require(result.effects.first)
+        #expect(effect.interval.upperBound - effect.interval.lowerBound > 0.60)
+        #expect(result.confidence == .low)
+    }
+
     @Test func comparesOrderedRatingsUsingOnlyTheOrderOfObservedLevels() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -51,8 +181,8 @@ struct NumericAnalysisTests {
         #expect(exportedEstimates?.first?["ratingComparison"] as? [Int] == [0, 3])
 
         let adjusted = await session.runNumericAnalysis(inputs: [.log(energy.id), .log(load.id)], output: .log(sleep.id))
-        let adjustedRating = try #require(adjusted.effects.first { $0.id == .log(energy.id) })
-        let adjustedLoad = try #require(adjusted.effects.first { $0.id == .log(load.id) })
+        let adjustedRating = try #require(adjusted.effects.first { $0.input.id == .log(energy.id) })
+        let adjustedLoad = try #require(adjusted.effects.first { $0.input.id == .log(load.id) })
         #expect(abs(adjustedRating.estimate - 0.482215503544) < 1e-8)
         #expect(abs(adjustedRating.interval.lowerBound - 0.276277135569) < 1e-8)
         #expect(abs(adjustedRating.interval.upperBound - 0.688153871518) < 1e-8)
@@ -219,7 +349,7 @@ struct NumericAnalysisTests {
         #expect(fit.coverage?.observations == 72)
         #expect(fit.coverage?.firstDay == day(0))
         #expect(fit.chart == nil)
-        let effects = Dictionary(uniqueKeysWithValues: fit.effects.map { ($0.id, $0) })
+        let effects = Dictionary(uniqueKeysWithValues: fit.effects.map { ($0.input.id, $0) })
         let intensity = try #require(effects[.log(input.id)])
         let repeats = try #require(effects[.log(adjustment.id)])
         #expect(abs(intensity.estimate - 3) < 1e-10)
@@ -268,8 +398,8 @@ struct NumericAnalysisTests {
         #expect(loadDifference.interval.lowerBound > 0)
 
         let adjusted = await session.runNumericAnalysis(inputs: [.log(walk.id), .log(load.id)], output: .log(rested.id))
-        let walkEffect = try #require(adjusted.effects.first { $0.id == .log(walk.id) })
-        let loadEffect = try #require(adjusted.effects.first { $0.id == .log(load.id) })
+        let walkEffect = try #require(adjusted.effects.first { $0.input.id == .log(walk.id) })
+        let loadEffect = try #require(adjusted.effects.first { $0.input.id == .log(load.id) })
         #expect(abs(walkEffect.estimate) < 1e-10)
         #expect(abs(walkEffect.interval.lowerBound + 0.31588260) < 1e-8)
         #expect(abs(walkEffect.interval.upperBound - 0.31588260) < 1e-8)
@@ -386,7 +516,7 @@ struct NumericAnalysisTests {
         #expect(result.coverage?.lastDay == day(319))
         #expect(result.coverage?.daysWithConfirmedDefaults == 1)
         #expect(result.output?.unit == "count")
-        let effects = Dictionary(uniqueKeysWithValues: result.effects.map { ($0.id, $0) })
+        let effects = Dictionary(uniqueKeysWithValues: result.effects.map { ($0.input.id, $0) })
         let attempts = try #require(effects[.log(attemptsVariable.id)])
         let adjustment = try #require(effects[.log(dose.id)])
         #expect(attempts.input.unit == "attempts")
@@ -443,7 +573,7 @@ struct NumericAnalysisTests {
         #expect(fit.confidence == .moderate)
         #expect(fit.effectiveDays == 64)
         #expect(fit.chart == nil)
-        #expect(fit.inputs.map(\.id) == fit.effects.map(\.id))
+        #expect(fit.inputs.map(\.id) == fit.effects.map(\.input.id))
 
         // statsmodels OLS with the widest finite-sample corrected HAC interval at lags 0, 14 and 28.
         let references = [
@@ -453,7 +583,7 @@ struct NumericAnalysisTests {
         ]
         #expect(fit.effects.count == references.count)
         for (id, slope, lower, upper) in references {
-            let effect = try #require(fit.effects.first { $0.id == .log(id) })
+            let effect = try #require(fit.effects.first { $0.input.id == .log(id) })
             #expect(abs(effect.estimate - slope) < 1e-10)
             #expect(abs(effect.interval.lowerBound - lower) < 1e-10)
             #expect(abs(effect.interval.upperBound - upper) < 1e-10)

@@ -14,7 +14,7 @@ public struct AnalysisVariable: Identifiable, Hashable, Sendable {
     public let id: ID
     public let name: String
     public let unit: String?
-    enum Kind: Hashable, Sendable { case numeric, count, yesNo, rating([String]) }
+    enum Kind: Hashable, Sendable { case numeric, count, yesNo, rating([String]), category([LogOption]) }
     let kind: Kind
     public var isCount: Bool { kind == .count }
     public var isYesNo: Bool { kind == .yesNo }
@@ -22,7 +22,11 @@ public struct AnalysisVariable: Identifiable, Hashable, Sendable {
         if case .rating(let levels) = kind { return levels }
         return nil
     }
-    var supportsAnalysis: Bool { unit != nil || isYesNo || ratingLevels != nil }
+    var categoryOptions: [LogOption]? {
+        if case .category(let options) = kind { return options }
+        return nil
+    }
+    var supportsAnalysis: Bool { unit != nil || isYesNo || ratingLevels != nil || categoryOptions != nil }
 
     public init(id: ID, name: String, unit: String? = nil, isCount: Bool = false) {
         self.init(id: id, name: name, unit: unit, kind: isCount ? .count : .numeric)

@@ -70,7 +70,7 @@ public struct LogVariable: Codable, Identifiable, Sendable {
     }
 }
 
-public struct LogOption: Codable, Equatable, Identifiable, Sendable {
+public struct LogOption: Codable, Hashable, Identifiable, Sendable {
     public let id: UUID
     public var label: String
 

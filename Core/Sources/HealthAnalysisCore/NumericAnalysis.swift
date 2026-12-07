@@ -112,11 +112,14 @@ actor NumericAnalysisWorker {
         let value: Double
         let behaviorDay: LogDay
         var confirmedDefault = false
+        var clock: ClockEvent?
+        var healthStart: Date?
     }
 
     private struct Series {
         var asInput: [LogDay: Double] = [:]
         var asOutput: [LogDay: DailyValue] = [:]
+        var healthEnds: [LogDay: Date] = [:]
     }
 
     private struct PreparedSeries {
@@ -131,9 +134,15 @@ actor NumericAnalysisWorker {
         var weightedSum = 0.0
         var weight = 0.0
         var earliestStart = Date.distantFuture
+        var earliestZone: TimeZone?
+        var latestEnd = Date.distantPast
 
-        mutating func add(_ value: Double, observation: HealthObservation, method: HealthDailySummary) {
-            earliestStart = min(earliestStart, observation.start)
+        mutating func add(_ value: Double, observation: HealthObservation, method: HealthDailySummary, zone: TimeZone) {
+            if observation.start < earliestStart {
+                earliestStart = observation.start
+                earliestZone = zone
+            }
+            latestEnd = max(latestEnd, observation.end)
             count += 1
             let duration = observation.end.timeIntervalSince(observation.start)
             switch method {
@@ -176,9 +185,24 @@ actor NumericAnalysisWorker {
         let logSeries = summarizeLog(log, ids: Set(variables.compactMap(\.id.logID)))
         var series: [AnalysisVariable.ID: Series] = [:]
         for (id, values) in logSeries { series[.log(id)] = values }
+        let clockOutputs = series[output.id]?.asOutput.compactMapValues(\.clock) ?? [:]
+        let outputZones = Dictionary(grouping: clockOutputs, by: { $0.value.zone })
+        let clockInputs = inputs.filter(\.isClockTime)
+        let inputZones = Set(clockInputs.flatMap { series[$0.id]?.asOutput.values.compactMap { $0.clock?.zone } ?? [] })
         for item in health where item.status == .available {
             if Task.isCancelled { return .init(inputs: inputs, output: output, issue: .cancelled) }
-            if let cached = prepared[item.id], cached.revision == item.revision, cached.timeZone == timeZone {
+            if output.isClockTime {
+                var values = Series()
+                for (zone, events) in outputZones {
+                    let cutoffs = Dictionary(uniqueKeysWithValues: events.map { ($0.key, $0.value.earliest) })
+                    let partial = summarizeHealth(item, timeZone: zone, cutoffs: cutoffs)
+                    values.asInput.merge(partial.asInput) { _, latest in latest }
+                }
+                series[item.id] = values
+            } else if !clockInputs.isEmpty {
+                series[item.id] = summarizeHealth(item, timeZone: inputZones.count == 1 ? inputZones.first : nil,
+                                                  useMeasurementZones: true)
+            } else if let cached = prepared[item.id], cached.revision == item.revision, cached.timeZone == timeZone {
                 series[item.id] = cached.series
             } else {
                 let values = summarizeHealth(item, timeZone: timeZone)
@@ -195,14 +219,34 @@ actor NumericAnalysisWorker {
             if Task.isCancelled { return .init(inputs: inputs, output: output, issue: .cancelled) }
             guard let observed = outputSeries[day] else { continue }
             var row: [Double] = []
+            var inputDays: [LogDay] = []
             var confirmed = observed.confirmedDefault
             for input in inputs {
-                guard let inputSeries = series[input.id], let value = inputSeries.asInput[observed.behaviorDay] else { break }
+                guard let inputSeries = series[input.id] else { break }
+                let inputDay: LogDay
+                if output.isClockTime && input.isClockTime {
+                    guard let end = observed.clock, let start = inputSeries.asOutput[day]?.clock,
+                          start.earliest >= end.dayStart, start.latest < end.earliest else { break }
+                    inputDay = day
+                } else if output.isClockTime, case .health = input.id {
+                    inputDay = day
+                } else {
+                    inputDay = observed.behaviorDay
+                }
+                if let cutoff = observed.healthStart {
+                    if input.isClockTime {
+                        guard let event = inputSeries.asOutput[inputDay]?.clock, event.latest < cutoff else { break }
+                    } else if let end = inputSeries.healthEnds[inputDay], end > cutoff { break }
+                }
+                guard let value = inputSeries.asInput[inputDay] else { break }
                 row.append(value)
-                if inputSeries.asOutput[observed.behaviorDay]?.confirmedDefault == true { confirmed = true }
+                inputDays.append(inputDay)
+                if inputSeries.asOutput[inputDay]?.confirmedDefault == true { confirmed = true }
             }
             guard row.count == inputs.count else { continue }
-            rows.append(.init(inputDay: observed.behaviorDay, outputDay: day, inputs: row,
+            let inputDay = inputDays[0]
+            rows.append(.init(inputDay: inputDay, inputDays: inputDays.allSatisfy { $0 == inputDay } ? nil : inputDays,
+                              outputDay: day, inputs: row,
                               output: observed.value, usesConfirmedDefault: confirmed))
             if confirmed { withDefaults += 1 }
         }
@@ -272,11 +316,11 @@ actor NumericAnalysisWorker {
             guard !options.isEmpty else { return nil }
             return Dictionary(options.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         }
-        func add(day: LogDay, id: UUID, value: Double, confirmed: Bool) {
+        func add(day: LogDay, id: UUID, value: Double, confirmed: Bool, behaviorDay: LogDay? = nil, clock: ClockEvent? = nil) {
             guard value.isFinite else { return }
             if confirmed, result[id]?.asOutput[day] != nil { return }
             result[id, default: Series()].asInput[day] = value
-            result[id, default: Series()].asOutput[day] = DailyValue(value: value, behaviorDay: day, confirmedDefault: confirmed)
+            result[id, default: Series()].asOutput[day] = DailyValue(value: value, behaviorDay: behaviorDay ?? day, confirmedDefault: confirmed, clock: clock)
         }
         for (entries, confirmed) in [(log.entries, false), (log.confirmedDays ?? [:], true)] {
             for (day, values) in entries {
@@ -292,6 +336,9 @@ actor NumericAnalysisWorker {
                 for (id, value) in values {
                     guard let variable = typedVariables[id], day >= variable.startDay else { continue }
                     switch (variable.kind, value) {
+                    case (.time, .time(let time)):
+                        add(day: day, id: id, value: Double(time.rawValue), confirmed: confirmed, behaviorDay: day.previous,
+                            clock: ClockEvent(time: time, day: day, zoneID: log.typed?.clockZones?[day]?[id]))
                     case (.yesNo, .yesNo(let yes)):
                         add(day: day, id: id, value: yes ? 1 : 0, confirmed: confirmed)
                     case (.count, .count(let count)):
@@ -308,9 +355,11 @@ actor NumericAnalysisWorker {
         return result
     }
 
-    private func summarizeHealth(_ item: PreparedHealthVariable, timeZone: TimeZone) -> Series {
+    private func summarizeHealth(
+        _ item: PreparedHealthVariable, timeZone: TimeZone?, cutoffs: [LogDay: Date]? = nil, useMeasurementZones: Bool = false
+    ) -> Series {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
+        if let timeZone { calendar.timeZone = timeZone }
         var inputBuckets: [LogDay: Summary] = [:]
         var outputBuckets: [LogDay: Summary] = [:]
         let method = item.variable.dailySummary
@@ -322,28 +371,43 @@ actor NumericAnalysisWorker {
             if Task.isCancelled { return Series() }
             guard case .quantity(let value, let unit) = observation.value, unit == item.variable.unit,
                   value.isFinite, observation.end >= observation.start else { continue }
+            if useMeasurementZones {
+                guard let zone = observation.timeZoneIdentifier.flatMap(TimeZone.init(identifier:)) ?? timeZone else { continue }
+                if zone != calendar.timeZone {
+                    calendar.timeZone = zone
+                    lastDayStart = nil
+                }
+            }
             if lastDayStart.map({ observation.end < $0 }) != false || nextDayStart.map({ observation.end >= $0 }) != false {
                 let start = calendar.startOfDay(for: observation.end)
                 lastDayStart = start
                 nextDayStart = calendar.date(byAdding: .day, value: 1, to: start)
-                lastDay = LogDay(start, timeZone: timeZone)
-                previousDay = calendar.date(byAdding: .day, value: -1, to: start).map { LogDay($0, timeZone: timeZone) }
+                lastDay = LogDay(start, timeZone: calendar.timeZone)
+                previousDay = calendar.date(byAdding: .day, value: -1, to: start).map { LogDay($0, timeZone: calendar.timeZone) }
             }
             guard let outputDay = lastDay else { continue }
             let inputDay = observation.start < observation.end && observation.end == lastDayStart ? previousDay ?? outputDay : outputDay
-            inputBuckets[inputDay, default: Summary()].add(value, observation: observation, method: method)
-            outputBuckets[outputDay, default: Summary()].add(value, observation: observation, method: method)
+            if let cutoffs {
+                guard let cutoff = cutoffs[inputDay], observation.end <= cutoff else { continue }
+            }
+            inputBuckets[inputDay, default: Summary()].add(value, observation: observation, method: method, zone: calendar.timeZone)
+            if cutoffs == nil {
+                outputBuckets[outputDay, default: Summary()].add(value, observation: observation, method: method, zone: calendar.timeZone)
+            }
         }
         var result = Series()
         for (day, summary) in inputBuckets {
             let value = summary.value(using: method)
-            if value.isFinite { result.asInput[day] = value }
+            if value.isFinite {
+                result.asInput[day] = value
+                if useMeasurementZones { result.healthEnds[day] = summary.latestEnd }
+            }
         }
         for (day, summary) in outputBuckets {
             let value = summary.value(using: method)
-            let anchor = calendar.startOfDay(for: summary.earliestStart)
-            if value.isFinite, let previous = calendar.date(byAdding: .day, value: -1, to: anchor) {
-                result.asOutput[day] = DailyValue(value: value, behaviorDay: LogDay(previous, timeZone: timeZone))
+            if value.isFinite, let zone = summary.earliestZone {
+                let previous = LogDay(summary.earliestStart, timeZone: zone).previous
+                result.asOutput[day] = DailyValue(value: value, behaviorDay: previous, healthStart: summary.earliestStart)
             }
         }
         return result
@@ -351,6 +415,11 @@ actor NumericAnalysisWorker {
 }
 
 private extension LogDay {
+    var previous: LogDay {
+        let utc = TimeZone(secondsFromGMT: 0)!
+        return LogDay(date(in: utc).addingTimeInterval(-86_400), timeZone: utc)
+    }
+
     var calendarIndex: Int {
         let seconds = date(in: TimeZone(secondsFromGMT: 0)!).timeIntervalSince1970
         return Int(floor(seconds / 86_400))

@@ -4,6 +4,110 @@ import Testing
 
 @MainActor
 struct NumericAnalysisTests {
+    @Test func fitsClockTimesAcrossMidnightInEitherRoleUsingTheEnteredDays() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let paris = try #require(TimeZone(identifier: "Europe/Paris"))
+        var session = HealthAnalysisSession(storeURL: store, timeZone: paris)
+        let bedtime = try session.createLogVariable(name: "Bedtime", kind: .time, startDay: day(75))
+        let load = try session.createQuantity(name: "Load", unit: "kg", defaultText: "0", effectiveDay: day(75))
+        for index in 0..<32 {
+            let time = try #require(LocalTime(rawValue: index.isMultiple(of: 2) ? 1_410 : 30))
+            let kg = [9, 13, 11, 15][index % 4]
+            session.editTypedValue(bedtime.id, on: day(75 + index), value: .time(time))
+            session.editQuantity(load.id, on: day(75 + index), text: String(kg))
+        }
+
+        session = HealthAnalysisSession(storeURL: store, timeZone: TimeZone(identifier: "Asia/Tokyo")!)
+        let result = await session.runNumericAnalysis(inputs: [.log(bedtime.id)], output: .log(load.id))
+        #expect(result.coverage?.observations == 32)
+        #expect(result.coverage?.firstDay == day(75))
+        let effect = try #require(result.effects.first)
+        #expect(abs(effect.estimate - 4) < 1e-10)
+        #expect(abs(effect.interval.lowerBound - (4 - 1.96 * sqrt(4.0 / 30))) < 1e-8)
+        #expect(abs(effect.interval.upperBound - (4 + 1.96 * sqrt(4.0 / 30))) < 1e-8)
+
+        let reverse = await session.runNumericAnalysis(inputs: [.log(load.id)], output: .log(bedtime.id))
+        #expect(reverse.coverage?.observations == 31)
+        #expect(reverse.coverage?.firstDay == day(76))
+        let reverseEffect = try #require(reverse.effects.first)
+        #expect(reverseEffect.estimate < 0)
+    }
+
+    @Test func ordersSameDayClockInputsInTheirEnteredZonesAcrossTravelAndDST() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let losAngeles = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        var session = HealthAnalysisSession(storeURL: store, timeZone: losAngeles)
+        let caffeine = try session.createLogVariable(name: "Last caffeine", kind: .time, startDay: day(0))
+        let sleep = try session.createLogVariable(name: "Sleep time", kind: .time, startDay: day(0))
+        // March 10 skips 02:30, November 3 repeats 01:15 and 01:45 in Los Angeles.
+        for (index, input, output) in [(69, 150, 240), (307, 75, 105), (308, 75, 105), (309, 1_320, 1_260)] {
+            session.editTypedValue(caffeine.id, on: day(index), value: .time(LocalTime(rawValue: input)!))
+            session.editTypedValue(sleep.id, on: day(index), value: .time(LocalTime(rawValue: output)!))
+        }
+        session = HealthAnalysisSession(storeURL: store, timeZone: TimeZone(identifier: "Asia/Tokyo")!)
+        let result = await session.runNumericAnalysis(inputs: [.log(caffeine.id)], output: .log(sleep.id))
+        #expect(result.coverage?.outputDays == 4)
+        #expect(result.coverage?.observations == 1)
+        #expect(result.coverage?.firstDay == day(308))
+        #expect(result.coverage?.lastDay == day(308))
+        #expect(session.typedObservation(for: caffeine.id, on: day(69))?.value.localTime?.rawValue == 150)
+    }
+
+    @Test func clipsHealthInputsAtTheClockOutputAndKeepsUntimedInputsOnThePreviousDay() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        var session = HealthAnalysisSession(storeURL: store, timeZone: tokyo)
+        let sleep = try session.createLogVariable(name: "Sleep time", kind: .time, startDay: day(0))
+        let load = try session.createQuantity(name: "Load", unit: "kg", defaultText: "0", effectiveDay: day(0))
+        session.editQuantity(load.id, on: day(0), text: "12")
+        session.editQuantity(load.id, on: day(1), text: "99")
+        session.editTypedValue(sleep.id, on: day(1), value: .time(LocalTime(hour: 1, minute: 30)!))
+        let reader = NumericHistory()
+        let early = date(0, hour: 16) // 01:00 on January 2 in Tokyo.
+        await reader.replace([
+            .init(variable: "resting", record: UUID(), start: early, end: early, contributor: NumericHistory.source,
+                  value: .quantity(55, unit: "count/min")),
+            .init(variable: "resting", record: UUID(), start: early, end: early.addingTimeInterval(3_600),
+                  contributor: NumericHistory.source, value: .quantity(90, unit: "count/min")),
+            reading(1, value: 100)
+        ])
+        session = open(store, reader: reader)
+        let result = await session.runNumericAnalysis(inputs: [.health("resting"), .log(load.id)], output: .log(sleep.id))
+        #expect(result.coverage?.observations == 1)
+        let data = try #require(result.export).jsonData()
+        let exported = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let row = try #require((exported["rows"] as? [[String: Any]])?.first)
+        #expect(row["inputs"] as? [Double] == [12, 55])
+        #expect(row["output"] as? Double == 90)
+        let dates = try JSONSerialization.data(withJSONObject: try #require(row["inputDays"]))
+        #expect(try JSONDecoder().decode([LogDay].self, from: dates) == [day(0), day(1)])
+    }
+
+    @Test func keepsClockInputsOnTheDayBeforeTheHealthIntervalAfterTravel() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        var session = HealthAnalysisSession(storeURL: store, timeZone: tokyo)
+        let caffeine = try session.createLogVariable(name: "Last caffeine", kind: .time, startDay: day(0))
+        session.editTypedValue(caffeine.id, on: day(0), value: .time(LocalTime(hour: 23, minute: 30)!))
+        let reader = NumericHistory()
+        await reader.replace([
+            .init(variable: "resting", record: UUID(), start: date(0, hour: 16), end: date(1, hour: 20),
+                  contributor: NumericHistory.source, value: .quantity(55, unit: "count/min"))
+        ])
+        session = open(store, reader: reader)
+        let result = await session.runNumericAnalysis(inputs: [.log(caffeine.id)], output: .health("resting"))
+        #expect(result.coverage?.observations == 1)
+        #expect(result.coverage?.firstDay == day(2))
+    }
+
     @Test func comparesUnorderedCategoriesWithoutFittingAnOrdinalTrend() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

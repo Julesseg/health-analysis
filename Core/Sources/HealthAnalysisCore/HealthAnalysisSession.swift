@@ -258,6 +258,9 @@ public struct HealthAnalysisSession {
         reviews[day, default: [:]].merge(review.assumedValues) { existing, _ in existing }
         updated.confirmedDays = reviews
         if !review.typedDefaults.isEmpty {
+            for (id, value) in review.typedDefaults where value.localTime != nil {
+                updated.typed?.recordClockZone(analysisTimeZone, for: id, on: day)
+            }
             updated.typed?.confirmedDefaults[day, default: [:]].merge(review.typedDefaults) { existing, _ in existing }
         }
         do {
@@ -421,7 +424,13 @@ extension HealthAnalysisSession {
     private mutating func saveTypedEdit(_ value: LogValue?, for key: FieldKey, draft: Draft.Content) {
         guard var updated = log, var typed = updated.typed else { return }
         do {
-            if typed.entries[key.day]?[key.variableID] != value {
+            let previous = typed.observation(for: key.variableID, on: key.day)?.value
+            if typed.entries[key.day]?[key.variableID] != value || (value == nil && previous != nil) {
+                if value?.localTime != nil, typed.clockZones?[key.day]?[key.variableID] == nil {
+                    typed.recordClockZone(analysisTimeZone, for: key.variableID, on: key.day)
+                } else if previous?.localTime != nil, value == nil {
+                    typed.recordClockZone(nil, for: key.variableID, on: key.day)
+                }
                 typed.entries[key.day, default: [:]][key.variableID] = value
                 if typed.entries[key.day]?.isEmpty == true { typed.entries[key.day] = nil }
                 typed.confirmedDefaults[key.day]?[key.variableID] = nil
@@ -486,7 +495,7 @@ extension HealthAnalysisSession {
                 case .category(let options):
                     AnalysisVariable(id: .log(variable.id), name: variable.name, kind: .category(options))
                 case .time:
-                    AnalysisVariable(id: .log(variable.id), name: variable.name)
+                    AnalysisVariable(id: .log(variable.id), name: variable.name, kind: .clockTime)
                 }
             }
     }

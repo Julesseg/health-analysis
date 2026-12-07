@@ -45,6 +45,18 @@ enum NumericRegression {
         guard rows.count >= minimumObservations(inputCount: inputs.count, categories: categoryGroups) else {
             return .unavailable(.insufficientObservations)
         }
+        var rows = rows
+        var output = output
+        for (index, variable) in inputs.enumerated() where variable.isClockTime {
+            let anchor = rows[0][index]
+            for row in rows.indices {
+                rows[row][index] = clockMinute(rows[row][index], near: anchor) / 60
+            }
+        }
+        if outputVariable.isClockTime {
+            let anchor = output[0]
+            output = output.map { clockMinute($0, near: anchor) }
+        }
         let variables = inputs + [outputVariable]
         let categories = Dictionary(uniqueKeysWithValues: categoryGroups.map { ($0.id, $0) })
         for (index, variable) in variables.enumerated() {
@@ -86,6 +98,10 @@ enum NumericRegression {
         }
         return .estimated(Fit(effects: effects.sorted { $0.inputIndex < $1.inputIndex }, singleTransitionVariable: singleTransition,
                               effectiveDays: effectiveDays, dependenceLag: dependenceLag, relativeHalfWidth: relativeHalfWidth, chart: nil))
+    }
+
+    private static func clockMinute(_ minute: Double, near anchor: Double) -> Double {
+        anchor + (minute - anchor + 2_160).truncatingRemainder(dividingBy: 1_440) - 720
     }
 
     private static func fitOutcome(

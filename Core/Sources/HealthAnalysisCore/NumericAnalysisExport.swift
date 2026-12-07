@@ -24,6 +24,7 @@ public struct NumericAnalysisExport: Encodable, Sendable {
 
     struct Row: Encodable {
         let inputDay: LogDay
+        let inputDays: [LogDay]?
         let outputDay: LogDay
         let inputs: [Double]
         let output: Double

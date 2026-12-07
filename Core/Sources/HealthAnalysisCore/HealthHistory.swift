@@ -67,6 +67,7 @@ public struct HealthObservation: Codable, Equatable, Sendable {
     public let end: Date
     public let contributor: HealthContributor
     public let value: HealthMeasurementValue
+    public let timeZoneIdentifier: String?
     public let dimensions: [String: HealthMeasurementValue]
 
     public init(
@@ -77,7 +78,8 @@ public struct HealthObservation: Codable, Equatable, Sendable {
         end: Date,
         contributor: HealthContributor,
         value: HealthMeasurementValue,
-        dimensions: [String: HealthMeasurementValue] = [:]
+        dimensions: [String: HealthMeasurementValue] = [:],
+        timeZoneIdentifier: String? = nil
     ) {
         self.variable = variable
         self.record = record
@@ -86,6 +88,7 @@ public struct HealthObservation: Codable, Equatable, Sendable {
         self.end = end
         self.contributor = contributor
         self.value = value
+        self.timeZoneIdentifier = timeZoneIdentifier
         self.dimensions = dimensions
     }
 }

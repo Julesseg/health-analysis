@@ -610,3 +610,33 @@ extension HealthAnalysisSession {
         return analysis.id
     }
 }
+
+extension HealthAnalysisSession {
+    @MainActor
+    public func discover(now: Date = .now,
+                         progress: @MainActor @Sendable (DiscoveryProgress) -> Void = { _ in }) async -> DiscoveryReport {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: analysisTimeZone.identifier) ?? analysisTimeZone
+        let today = calendar.startOfDay(for: now)
+        let intervals = (-56..<0).compactMap { offset in
+            calendar.date(byAdding: .day, value: offset, to: today).flatMap { calendar.dateInterval(of: .day, for: $0) }
+        }
+        let imported = (healthImport?.catalog ?? []).filter { $0.analysisVariable.supportsAnalysis }
+        let variables = customAnalysisVariables.filter(\.supportsAnalysis) + imported.map(\.analysisVariable)
+        let sample = await healthImport?.probe(imported, days: intervals, now: now, progress: progress) ?? []
+        let days = intervals.map { LogDay($0.start, timeZone: calendar.timeZone) }
+        let (candidates, screened) = await NumericAnalysisWorker().shortlist(
+            variables: variables, log: log, days: days, health: sample, timeZone: calendar.timeZone, progress: progress)
+        var report = DiscoveryReport()
+        report.screenedPairs = screened
+        let unavailable = Set(sample.filter { $0.failure != nil }.map(\.variable.sampleType))
+        report.unavailableCategories = unavailable.count
+        guard !candidates.isEmpty, !Task.isCancelled else { return report }
+        progress(.validating(0, candidates.count))
+        let selection = Set(candidates.flatMap { $0.configuration.variables })
+        let histories = await healthImport?.prepare(selection, refresh: false, now: now) ?? []
+        report.unavailableCategories = unavailable.union(histories.filter { $0.failure != nil }.map(\.variable.sampleType)).count
+        return await numericAnalysis.validate(candidates, variables: variables, log: log, health: histories,
+                                              timeZone: calendar.timeZone, report: report, progress: progress)
+    }
+}

@@ -127,7 +127,7 @@ public struct NumericAnalysisResult: Codable, Sendable {
 }
 
 actor NumericAnalysisWorker {
-    private struct DailyValue {
+    struct DailyValue {
         let value: Double
         let behaviorDay: LogDay
         var confirmedDefault = false
@@ -135,7 +135,7 @@ actor NumericAnalysisWorker {
         var healthStart: Date?
     }
 
-    private struct Series {
+    struct Series {
         var asInput: [LogDay: Double] = [:]
         var asOutput: [LogDay: DailyValue] = [:]
         var healthEnds: [LogDay: Date] = [:]
@@ -193,7 +193,8 @@ actor NumericAnalysisWorker {
     private var prepared: [AnalysisVariable.ID: PreparedSeries] = [:]
 
     func run(
-        inputs: [AnalysisVariable], output: AnalysisVariable, log: DailyLog?, health: [PreparedHealthVariable], timeZone: TimeZone
+        inputs: [AnalysisVariable], output: AnalysisVariable, log: DailyLog?, health: [PreparedHealthVariable], timeZone: TimeZone,
+        preparedLog: [UUID: Series]? = nil
     ) -> NumericAnalysisResult {
         guard !Task.isCancelled else { return .init(inputs: inputs, output: output, issue: .cancelled) }
         let healthReports = health.map(AnalysisHealthReport.init)
@@ -201,9 +202,9 @@ actor NumericAnalysisWorker {
             return .init(inputs: inputs, output: output, issue: .healthReadFailed, health: healthReports)
         }
         let variables = inputs + [output]
-        let logSeries = summarizeLog(log, ids: Set(variables.compactMap(\.id.logID)))
+        let logSeries = preparedLog ?? summarizeLog(log, ids: Set(variables.compactMap(\.id.logID)))
         var series: [AnalysisVariable.ID: Series] = [:]
-        for (id, values) in logSeries { series[.log(id)] = values }
+        for id in variables.compactMap(\.id.logID) { series[.log(id)] = logSeries[id] }
         let clockOutputs = series[output.id]?.asOutput.compactMapValues(\.clock) ?? [:]
         let outputZones = Dictionary(grouping: clockOutputs, by: { $0.value.zone })
         let clockInputs = inputs.filter(\.isClockTime)
@@ -221,14 +222,8 @@ actor NumericAnalysisWorker {
             } else if !clockInputs.isEmpty {
                 series[item.id] = summarizeHealth(item, timeZone: inputZones.count == 1 ? inputZones.first : nil,
                                                   useMeasurementZones: true)
-            } else if let cached = prepared[item.id], cached.revision == item.revision, cached.timeZone == timeZone {
-                series[item.id] = cached.series
             } else {
-                let values = summarizeHealth(item, timeZone: timeZone)
-                if let revision = item.revision, !Task.isCancelled {
-                    prepared[item.id] = PreparedSeries(revision: revision, timeZone: timeZone, series: values)
-                }
-                series[item.id] = values
+                series[item.id] = preparedHealthSeries(item, timeZone: timeZone)
             }
         }
         let outputSeries = series[output.id]?.asOutput ?? [:]
@@ -328,7 +323,7 @@ actor NumericAnalysisWorker {
         }
     }
 
-    private func summarizeLog(_ log: DailyLog?, ids: Set<UUID>) -> [UUID: Series] {
+    func summarizeLog(_ log: DailyLog?, ids: Set<UUID>) -> [UUID: Series] {
         guard let log, !ids.isEmpty else { return [:] }
         var result: [UUID: Series] = [:]
         let quantities = Dictionary(uniqueKeysWithValues: log.quantities.filter { ids.contains($0.id) }.map { ($0.id, $0) })
@@ -375,6 +370,17 @@ actor NumericAnalysisWorker {
             }
         }
         return result
+    }
+
+    func preparedHealthSeries(_ item: PreparedHealthVariable, timeZone: TimeZone) -> Series {
+        if let cached = prepared[item.id], cached.revision == item.revision, cached.timeZone == timeZone {
+            return cached.series
+        }
+        let values = summarizeHealth(item, timeZone: timeZone)
+        if let revision = item.revision, !Task.isCancelled {
+            prepared[item.id] = PreparedSeries(revision: revision, timeZone: timeZone, series: values)
+        }
+        return values
     }
 
     private func summarizeHealth(

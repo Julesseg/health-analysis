@@ -2,13 +2,17 @@ import HealthAnalysisCore
 import SwiftUI
 
 enum AnalysisRoute: Hashable {
-    case new, saved(UUID), edit(UUID)
+    case new, discover, suggestion(AnalysisConfiguration), saved(UUID), edit(UUID)
 }
 
 struct AnalysisHome: View {
     @Binding var session: HealthAnalysisSession
     @Binding var showingSettings: Bool
     @State private var path: [AnalysisRoute] = []
+
+    @State private var discoveryTask: Task<Void, Never>?
+    @State private var discoveryReport: DiscoveryReport?
+    @State private var discoveryProgress: DiscoveryProgress?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -47,6 +51,12 @@ struct AnalysisHome: View {
             }
             .navigationDestination(for: AnalysisRoute.self) { route in
                 switch route {
+                case .discover:
+                    DiscoveryView(session: session, report: discoveryReport, progress: discoveryProgress)
+                case .suggestion(let configuration):
+                    if let suggestion = discoveryReport?.suggestions.first(where: { $0.configuration == configuration }) {
+                        AnalysisResultPage(session: $session, configuration: configuration, run: suggestion.run, onSave: openSaved)
+                    }
                 case .new:
                     AnalysisBuilder(session: $session, onSave: openSaved)
                 case .saved(let id):
@@ -61,13 +71,38 @@ struct AnalysisHome: View {
                 }
             }
         }
+        .onChange(of: path) {
+            if !path.contains(.discover) { endDiscovery() }
+        }
+        .onChange(of: session.tab) {
+            if session.tab != .analysis, path.contains(.discover) {
+                endDiscovery()
+                path.removeAll()
+            }
+        }
     }
 
     private var discover: some View {
-        NavigationLink("Discover") {
-            ContentUnavailableView("Discovery is coming in a later build.", systemImage: "magnifyingglass")
-                .navigationTitle("Discover")
+        Button("Discover") {
+            endDiscovery()
+            path.append(.discover)
+            let snapshot = session
+            discoveryTask = Task {
+                let report = await snapshot.discover { phase in
+                    if !Task.isCancelled { discoveryProgress = phase }
+                }
+                guard !Task.isCancelled else { return }
+                discoveryReport = report
+                discoveryProgress = nil
+            }
         }
+    }
+
+    private func endDiscovery() {
+        discoveryTask?.cancel()
+        discoveryTask = nil
+        discoveryProgress = nil
+        discoveryReport = nil
     }
 
     private func openSaved(_ id: UUID) {

@@ -107,6 +107,10 @@ public protocol HealthHistoryReader: Sendable {
     func read(_ scope: HealthReadScope) async throws -> HealthReadBatch
 }
 
+public protocol DiscoveryHealthReader: HealthHistoryReader {
+    func probe(_ scope: HealthReadScope, days: [DateInterval], limitPerDay: Int) async throws -> [HealthObservation]
+}
+
 public extension HealthHistoryReader {
     func authorizeCategory(_ sampleType: String) async throws {}
 }

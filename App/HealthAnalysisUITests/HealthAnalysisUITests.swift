@@ -499,11 +499,57 @@ final class HealthAnalysisUITests: XCTestCase {
     }
 
     @MainActor
+    func testDiscoversAndSavesAFullHistorySuggestionWhileLogStaysAvailable() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "100000"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "1"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_PENDING_READ"] = "1"
+        app.launch()
+        app.buttons["Continue to Analysis"].tap()
+        let discover = app.buttons["Discover"]
+        discover.tap()
+        let resume = app.buttons["resume-fixture-read"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 20))
+        resume.tap()
+        let started = ContinuousClock.now
+        app.tabBars.buttons["Log"].tap()
+        XCTAssertTrue(app.buttons["logDay-0"].waitForExistence(timeout: 5))
+        app.buttons["logDay-1"].tap()
+        XCTAssertTrue(app.buttons["logDay-1"].isSelected)
+        let field = app.textFields["Caffeine (mg)"]
+        field.tap()
+        field.typeText("12")
+        XCTAssertEqual(app.buttons["logDay-1"].value as? String, "Edits saved")
+        app.buttons["logDay-2"].tap()
+        let logLatency = started.duration(to: .now)
+        app.tabBars.buttons["Analysis"].tap()
+        XCTAssertTrue(discover.waitForExistence(timeout: 5))
+        let searchStarted = ContinuousClock.now
+        discover.tap()
+        let title = "Resting heart rate by Caffeine"
+        XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 120))
+        let elapsed = searchStarted.duration(to: .now)
+        print("Discovery fixture: 100000 measurements, Log navigation and edit \(logLatency), discovery and display \(elapsed)")
+        app.buttons[title].tap()
+        XCTAssertTrue(app.navigationBars["Analysis Result"].waitForExistence(timeout: 5))
+        app.buttons["Save"].tap()
+        XCTAssertEqual(app.textFields["Title"].value as? String, title)
+        app.navigationBars["Save Analysis"].buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["Edit"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons[title].exists)
+    }
+
+    @MainActor
     func testAnalysisNavigationAndDailyQuantityLog() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "0"
         app.launch()
 
         app.buttons["Set Up Custom Tracking"].tap()

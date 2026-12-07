@@ -4,6 +4,47 @@ import Testing
 
 @MainActor
 struct NumericAnalysisTests {
+    @Test func excludesVaryingHistoriesWithoutEnoughOverlappingDaysBeforeScreening() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: NumericHistory())
+        let quantity = try session.createQuantity(name: "Morning", unit: "m", defaultText: "0", effectiveDay: day(0))
+        let count = try session.createLogVariable(name: "Evening", kind: .count(unit: nil), startDay: day(0))
+        for i in 0..<32 {
+            session.editQuantity(quantity.id, on: day(i), text: String(i % 5))
+            session.editCount(count.id, on: day(i + 24), text: String(i % 7))
+        }
+        let report = await session.discover(now: date(56))
+        #expect(report.screenedPairs == 0)
+        #expect(report.validatedPairs == 0)
+    }
+
+    @Test func discoversAFullHistoryAssociationAndSavesTheOrdinaryRun() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let reader = NumericHistory()
+        var session = open(store, reader: reader)
+        let input = try session.createQuantity(name: "Activity", unit: "min", defaultText: "0", effectiveDay: day(0))
+        for i in 0..<120 { session.editQuantity(input.id, on: day(i), text: String(i % 7)) }
+        await reader.replace((0..<120).map { reading($0 + 1, value: Double(50 + 2 * ($0 % 7))) })
+        #expect(await reader.requests.isEmpty)
+        let report = await session.discover(now: date(121))
+        let question = AnalysisConfiguration(inputs: [.log(input.id)], output: .health("resting"))
+        let suggestion = try #require(report.suggestions.first { $0.configuration == question })
+        #expect(suggestion.run.result.coverage?.observations == 120)
+        #expect(suggestion.run.result.confidence == .high)
+        #expect(abs(try #require(suggestion.run.result.effects.first).estimate - 2) < 1e-10)
+        #expect(await reader.requests == ["resting"])
+        #expect(session.savedAnalyses?.isEmpty == true)
+        let title = session.defaultAnalysisTitle(for: question)
+        try session.saveAnalysis(title: title, configuration: question, run: suggestion.run)
+        let saved = try #require(open(store, reader: reader).savedAnalyses?.first)
+        #expect(saved.configuration == question)
+        #expect(saved.title == "Resting heart rate by Activity")
+        #expect(saved.lastRun?.completedAt == suggestion.run.completedAt)
+    }
+
     @Test func fitsClockTimesAcrossMidnightInEitherRoleUsingTheEnteredDays() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -27,6 +68,11 @@ struct NumericAnalysisTests {
         #expect(abs(effect.estimate - 4) < 1e-10)
         #expect(abs(effect.interval.lowerBound - (4 - 1.96 * sqrt(4.0 / 30))) < 1e-8)
         #expect(abs(effect.interval.upperBound - (4 + 1.96 * sqrt(4.0 / 30))) < 1e-8)
+
+        let discovered = await session.discover(now: date(108))
+        let clockQuestion = AnalysisConfiguration(inputs: [.log(bedtime.id)], output: .log(load.id))
+        let suggestion = try #require(discovered.suggestions.first { $0.configuration == clockQuestion })
+        #expect(suggestion.run.result.effects.first?.estimate == effect.estimate)
 
         let reverse = await session.runNumericAnalysis(inputs: [.log(load.id)], output: .log(bedtime.id))
         #expect(reverse.coverage?.observations == 31)
@@ -988,7 +1034,7 @@ private struct ExportedReport: Decodable {
     let estimatesInInputOrder: [[String: Double]]
 }
 
-private actor NumericHistory: HealthHistoryReader {
+private actor NumericHistory: DiscoveryHealthReader {
     static let source = HealthContributor(id: "watch", name: "Watch")
     private(set) var requests: [String] = []
     private var observations: [HealthObservation] = []
@@ -1000,6 +1046,12 @@ private actor NumericHistory: HealthHistoryReader {
 
     func contributors(for sampleType: String, recentDays: DateInterval?, timeZone: TimeZone) async throws -> HealthContributorInventory {
         .init(contributors: [.init(contributor: Self.source, recentDayCount: 1)])
+    }
+
+    func probe(_ scope: HealthReadScope, days: [DateInterval], limitPerDay: Int) -> [HealthObservation] {
+        days.flatMap { day in
+            self.observations.lazy.filter { $0.variable == scope.sampleType && $0.end >= day.start && $0.end < day.end }.prefix(limitPerDay)
+        }
     }
 
     func read(_ scope: HealthReadScope) async throws -> HealthReadBatch {

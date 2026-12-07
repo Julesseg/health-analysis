@@ -1,0 +1,139 @@
+import Foundation
+
+public enum DiscoveryProgress: Equatable, Sendable {
+    case probing(Int, Int), screening(Int, Int), validating(Int, Int)
+}
+
+public struct DiscoverySuggestion: Identifiable, Sendable {
+    public let configuration: AnalysisConfiguration
+    public let run: AnalysisRun
+    public var id: AnalysisConfiguration { configuration }
+}
+
+public struct DiscoveryReport: Sendable {
+    public fileprivate(set) var suggestions: [DiscoverySuggestion] = []
+    public internal(set) var unavailableCategories = 0
+    public internal(set) var screenedPairs = 0
+    public fileprivate(set) var validatedPairs = 0
+}
+
+struct DiscoveryCandidate: Sendable {
+    static let minimumStrength = 0.35
+
+    let input: AnalysisVariable
+    let output: AnalysisVariable
+    let effect: NumericAnalysisEffect
+    let score: Double
+
+    var configuration: AnalysisConfiguration { .init(inputs: [input.id], output: output.id) }
+}
+
+extension NumericAnalysisWorker {
+    func shortlist(variables: [AnalysisVariable], log: DailyLog?, days: [LogDay], health: [PreparedHealthVariable],
+                   timeZone: TimeZone, progress: @MainActor @Sendable (DiscoveryProgress) -> Void) async -> ([DiscoveryCandidate], Int) {
+        func sample<T>(_ history: [LogDay: T]) -> [LogDay: T] {
+            Dictionary(uniqueKeysWithValues: days.compactMap { day in history[day].map { (day, $0) } })
+        }
+        var recent = log
+        recent?.entries = sample(log?.entries ?? [:])
+        recent?.confirmedDays = sample(log?.confirmedDays ?? [:])
+        recent?.typed?.entries = sample(log?.typed?.entries ?? [:])
+        recent?.typed?.confirmedDefaults = sample(log?.typed?.confirmedDefaults ?? [:])
+        let logs = summarizeLog(recent, ids: Set(variables.compactMap(\.id.logID)))
+        let measured = Dictionary(uniqueKeysWithValues: health.map { ($0.id, $0) })
+        let minimumDays = NumericRegression.minimumObservations(inputCount: 1, categories: [])
+        let eligible = variables.compactMap { variable -> (AnalysisVariable, Series)? in
+            let series: Series?
+            if let id = variable.id.logID {
+                series = logs[id]
+            } else if let item = measured[variable.id], item.status == .available {
+                series = preparedHealthSeries(item, timeZone: timeZone)
+            } else { return nil }
+            guard let series, series.asOutput.count >= minimumDays, let first = series.asOutput.values.first,
+                  series.asOutput.values.contains(where: { $0.value != first.value }) else { return nil }
+            return (variable, series)
+        }
+        let n = eligible.count
+        let pairs = n * (n - 1)
+        let budget = min(128, pairs)
+        var pairsToFit: [(AnalysisVariable, AnalysisVariable)] = []
+        for i in 0..<budget {
+            if Task.isCancelled { return ([], 0) }
+            let pair = i * pairs / budget
+            let inputIndex = pair / (n - 1)
+            let outputOffset = pair % (n - 1)
+            let (input, inputSeries) = eligible[inputIndex]
+            let (output, outputSeries) = eligible[outputOffset >= inputIndex ? outputOffset + 1 : outputOffset]
+            // Clock/Health pairs need the original event zones and cutoffs for exact alignment.
+            let needsEventZones = (input.isClockTime && measured[output.id] != nil)
+                || (output.isClockTime && measured[input.id] != nil)
+            if !needsEventZones {
+                let bothClocks = input.isClockTime && output.isClockTime
+                let overlap = outputSeries.asOutput.lazy.filter { day, value in
+                    inputSeries.asInput[bothClocks ? day : value.behaviorDay] != nil
+                }
+                guard overlap.prefix(minimumDays).count == minimumDays else { continue }
+            }
+            pairsToFit.append((input, output))
+        }
+        await progress(.screening(0, pairsToFit.count))
+        var candidates: [DiscoveryCandidate] = []
+        for (i, pair) in pairsToFit.enumerated() {
+            if Task.isCancelled { return ([], i) }
+            let (input, output) = pair
+            let selectedHealth = [measured[input.id], measured[output.id]].compactMap { $0 }
+            let result = run(inputs: [input], output: output, log: nil, health: selectedHealth,
+                             timeZone: timeZone, preparedLog: logs)
+            if let effect = result.effects.max(by: { abs($0.standardizedEstimate) < abs($1.standardizedEstimate) }) {
+                let score = abs(effect.standardizedEstimate)
+                if score >= DiscoveryCandidate.minimumStrength {
+                    candidates.append(.init(input: input, output: output, effect: effect, score: score))
+                }
+            }
+            await progress(.screening(i + 1, pairsToFit.count))
+        }
+        return (Array(candidates.sorted { $0.score > $1.score }.prefix(8)), pairsToFit.count)
+    }
+
+    func validate(_ candidates: [DiscoveryCandidate], variables: [AnalysisVariable], log: DailyLog?,
+                  health: [PreparedHealthVariable], timeZone: TimeZone, report: DiscoveryReport,
+                  progress: @MainActor @Sendable (DiscoveryProgress) -> Void) async -> DiscoveryReport {
+        let selections = Set(candidates.flatMap { $0.configuration.variables })
+        let logs = summarizeLog(log, ids: Set(selections.compactMap(\.logID)))
+        let measured = Dictionary(uniqueKeysWithValues: health.map { ($0.id, $0) })
+        let inputs = variables.map { variable in
+            let levels = Double(variable.categoryOptions?.count ?? variable.ratingLevels?.count ?? 0)
+            return max(1, levels * (levels - 1) / 2)
+        }
+        let outputs = variables.map { Double(max(1, $0.categoryOptions?.count ?? 0)) }
+        let contrasts = inputs.reduce(0, +) * outputs.reduce(0, +) - zip(inputs, outputs).reduce(0) { $0 + $1.0 * $1.1 }
+        let multiplier = sqrt(2 * Foundation.log(2 * max(1, contrasts) / 0.05)) / 1.96
+        var ranked: [(DiscoverySuggestion, Double)] = []
+        var report = report
+        for candidate in candidates {
+            if Task.isCancelled { return report }
+            let configuration = candidate.configuration
+            let selectedHealth = [measured[candidate.input.id], measured[candidate.output.id]].compactMap { $0 }
+            let result = run(inputs: [candidate.input], output: candidate.output, log: nil, health: selectedHealth,
+                             timeZone: timeZone, preparedLog: logs)
+            report.validatedPairs += 1
+            await progress(.validating(report.validatedPairs, candidates.count))
+            guard result.confidence == .high || result.confidence == .moderate,
+                  let effect = result.effects.first(where: { $0.id == candidate.effect.id }),
+                  effect.categoryComparison?.reference.id == candidate.effect.categoryComparison?.reference.id,
+                  effect.ratingComparison == candidate.effect.ratingComparison,
+                  effect.estimate.sign == candidate.effect.estimate.sign else { continue }
+            let estimate = effect.standardizedEstimate
+            let interval = effect.standardizedInterval
+            let width = max(estimate - interval.lowerBound, interval.upperBound - estimate)
+            let strength = abs(estimate) - multiplier * width
+            guard strength >= DiscoveryCandidate.minimumStrength else { continue }
+            var revisions: [UUID: UUID] = [:]
+            for case .log(let id) in configuration.variables { revisions[id] = log?.analysisRevisions?[id] }
+            let run = AnalysisRun(result: result, completedAt: .now, logRevisions: revisions)
+            ranked.append((.init(configuration: configuration, run: run), strength))
+        }
+        report.suggestions = ranked.sorted { $0.1 > $1.1 }.prefix(3).map(\.0)
+        return report
+    }
+}

@@ -1,7 +1,7 @@
 import HealthAnalysisCore
 import HealthKit
 
-actor HealthKitHistoryReader: HealthHistoryReader {
+actor HealthKitHistoryReader: DiscoveryHealthReader {
     private static let batchSize = 512
     private let store = HKHealthStore()
     private let catalog: HealthCatalog
@@ -53,20 +53,51 @@ actor HealthKitHistoryReader: HealthHistoryReader {
     private func recentDaysBySource(
         for type: HKSampleType, interval: DateInterval, timeZone: TimeZone
     ) async throws -> [String: Set<Date>] {
-        let recent = HKQuery.predicateForSamples(withStart: interval.start, end: interval.end, options: .strictStartDate)
-        let predicate = HKSamplePredicate.sample(type: type, predicate: recent)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         var days: [String: Set<Date>] = [:]
-        var anchor: HKQueryAnchor?
-        while let batch = try await nextBatch(for: predicate, after: anchor) {
-            for sample in batch.addedSamples {
-                let id = sample.sourceRevision.source.bundleIdentifier
-                days[id, default: []].insert(calendar.startOfDay(for: sample.startDate))
+        var start = interval.start
+        while start < interval.end {
+            try Task.checkCancellation()
+            guard let next = calendar.date(byAdding: .day, value: 1, to: start) else { break }
+            let end = min(interval.end, next)
+            let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+            for source in try await sources(for: type, predicate: predicate) {
+                days[source.bundleIdentifier, default: []].insert(start)
             }
-            anchor = batch.newAnchor
+            start = end
         }
         return days
+    }
+
+    func probe(_ scope: HealthReadScope, days: [DateInterval], limitPerDay: Int) async throws -> [HealthObservation] {
+        guard var family = catalog.families[scope.sampleType] else { throw HealthReadFailure.unavailable }
+        family.fields = family.fields.filter { scope.fields?.contains(family.id(for: $0)) != false }
+        do {
+            guard let start = days.first?.start, let end = days.last?.end else { return [] }
+            let period = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictEndDate)
+            let available = try await sources(for: family.type, predicate: period)
+            guard let source = available.first(where: { $0.bundleIdentifier == scope.contributor }) else { return [] }
+            let contributor = HKQuery.predicateForObjects(from: source)
+            var observations: [HealthObservation] = []
+            for day in days {
+                try Task.checkCancellation()
+                let dates = HKQuery.predicateForSamples(withStart: day.start, end: day.end, options: .strictEndDate)
+                let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [contributor, dates])
+                let query = HKSampleQueryDescriptor(predicates: [.sample(type: family.type, predicate: predicate)],
+                                                    sortDescriptors: [SortDescriptor(\.endDate)], limit: limitPerDay)
+                var counts: [String: Int] = [:]
+                for sample in try await query.result(for: store) {
+                    let mapped = try await mapRecord(sample, in: family, limit: limitPerDay)
+                    for point in mapped where counts[point.variable, default: 0] < limitPerDay {
+                        guard point.end >= day.start, point.end < day.end else { continue }
+                        counts[point.variable, default: 0] += 1
+                        observations.append(point)
+                    }
+                }
+            }
+            return observations
+        } catch { throw Self.readFailure(error) }
     }
 
     func read(_ scope: HealthReadScope) async throws -> HealthReadBatch {
@@ -84,8 +115,8 @@ actor HealthKitHistoryReader: HealthHistoryReader {
         }
     }
 
-    private func sources(for type: HKSampleType) async throws -> [HKSource] {
-        try await HKSourceQueryDescriptor(predicate: HKSamplePredicate.sample(type: type)).result(for: store)
+    private func sources(for type: HKSampleType, predicate: NSPredicate? = nil) async throws -> [HKSource] {
+        try await HKSourceQueryDescriptor(predicate: HKSamplePredicate.sample(type: type, predicate: predicate)).result(for: store)
     }
 
     private func read(_ family: HealthSampleFamily, contributor: String?) async throws -> HealthReadBatch {
@@ -134,23 +165,23 @@ actor HealthKitHistoryReader: HealthHistoryReader {
         return batch
     }
 
-    private func mapRecord(_ sample: HKSample, in family: HealthSampleFamily) async throws -> [HealthObservation] {
+    private func mapRecord(_ sample: HKSample, in family: HealthSampleFamily, limit: Int? = nil) async throws -> [HealthObservation] {
         switch sample {
         case let heartbeat as HKHeartbeatSeriesSample:
-            return try await heartbeatIntervals(heartbeat, family: family)
+            return try await heartbeatIntervals(heartbeat, family: family, limit: limit)
         case let route as HKWorkoutRoute:
-            return try await routeMeasurements(route, family: family)
+            return try await routeMeasurements(route, family: family, limit: limit)
         default:
-            return Self.mapSample(sample, in: family)
+            return Self.mapSample(sample, in: family, componentLimit: limit ?? .max)
         }
     }
 
     static func mapSample(
-        _ sample: HKSample, in family: HealthSampleFamily, contributor: HealthContributor? = nil
+        _ sample: HKSample, in family: HealthSampleFamily, contributor: HealthContributor? = nil, componentLimit: Int = .max
     ) -> [HealthObservation] {
         let contributor = contributor ?? HealthContributor(sample)
         return family.fields.flatMap { field in
-            field.extract(sample).map { component in
+            field.extract(sample, componentLimit).prefix(componentLimit).map { component in
                 HealthObservation(
                     variable: family.id(for: field), record: sample.uuid, component: component.identity,
                     start: component.interval?.start ?? sample.startDate, end: component.interval?.end ?? sample.endDate,
@@ -189,14 +220,17 @@ actor HealthKitHistoryReader: HealthHistoryReader {
     }
 
     private func heartbeatIntervals(
-        _ sample: HKHeartbeatSeriesSample, family: HealthSampleFamily
+        _ sample: HKHeartbeatSeriesSample, family: HealthSampleFamily, limit: Int?
     ) async throws -> [HealthObservation] {
         guard let field = family.fields.first, let unit = field.unit else { return [] }
         let query = HKHeartbeatSeriesQueryDescriptor(sample)
         let contributor = HealthContributor(sample)
         var previous: TimeInterval?
         var intervals: [HealthObservation] = []
+        var beats = 0
         for try await beat in query.results(for: store) {
+            beats += 1
+            if let limit, beats > limit + 1 { break }
             if let previous, !beat.precededByGap, beat.timeIntervalSinceStart > previous {
                 intervals.append(HealthObservation(
                     variable: family.id(for: field), record: sample.uuid,
@@ -213,13 +247,14 @@ actor HealthKitHistoryReader: HealthHistoryReader {
     }
 
     private func routeMeasurements(
-        _ sample: HKWorkoutRoute, family: HealthSampleFamily
+        _ sample: HKWorkoutRoute, family: HealthSampleFamily, limit: Int?
     ) async throws -> [HealthObservation] {
         let query = HKWorkoutRouteQueryDescriptor(sample)
         let source = HealthContributor(sample)
         var observations: [HealthObservation] = []
         var index = 0
         for try await location in query.results(for: store) {
+            if let limit, index >= limit { break }
             for field in family.fields {
                 let value = switch field.key {
                 case "speed": location.speedAccuracy >= 0 ? location.speed : .nan

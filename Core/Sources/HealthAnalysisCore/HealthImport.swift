@@ -118,6 +118,49 @@ actor HealthImport {
         }
     }
 
+    func probe(_ variables: [ImportedHealthVariable], days: [DateInterval], now: Date,
+               progress: @MainActor @Sendable (DiscoveryProgress) -> Void) async -> [PreparedHealthVariable] {
+        let categories = Dictionary(grouping: variables, by: \.sampleType)
+        var results: [PreparedHealthVariable] = []
+        await progress(.probing(0, categories.count))
+        guard !categories.isEmpty else { return [] }
+        let authorizationError: Error?
+        do {
+            try await reader.authorize(Set(variables.map(\.identifier)))
+            authorizationError = nil
+        } catch { authorizationError = error }
+        for (index, category) in categories.keys.sorted().enumerated() {
+            if Task.isCancelled { break }
+            let fields = categories[category] ?? []
+            var readings: [String: [HealthObservation]] = [:]
+            var failure: HealthReadFailure?
+            do {
+                if let authorizationError { throw authorizationError }
+                guard let reader = reader as? any DiscoveryHealthReader else { throw HealthReadFailure.unavailable }
+                try await reader.authorizeCategory(category)
+                while let change = sourceChanges[category] { _ = await change.value }
+                if let source = try await contributor(for: category, now: now) {
+                    let scope = HealthReadScope(sampleType: category, contributor: source.id, fields: Set(fields.map(\.identifier)))
+                    let sample = try await reader.probe(scope, days: days, limitPerDay: 8)
+                    readings = Dictionary(grouping: sample.filter { $0.contributor.id == source.id }, by: \.variable)
+                }
+            } catch { failure = error as? HealthReadFailure ?? .queryFailed }
+            for field in fields {
+                let sample = readings[field.identifier] ?? []
+                let status: PreparedHealthHistory.Status = failure.map { .failed($0) } ?? (sample.isEmpty ? .empty : .available)
+                results.append(.init(variable: field, measurements: sample, status: status, lastSuccessfulRead: nil, revision: UUID()))
+            }
+            await progress(.probing(index + 1, categories.count))
+        }
+        return results
+    }
+
+    private func contributor(for category: String, now: Date) async throws -> HealthContributor? {
+        if let source = try selectedContributor(for: category) { return source }
+        let inventory = try await availableContributors(for: category, rankAt: now)
+        return try resolveContributor(for: category, from: inventory)
+    }
+
     func requestAccess() async throws {
         try await reader.authorize(Set(catalog.map(\.identifier)))
     }
@@ -183,10 +226,10 @@ actor HealthImport {
             }
         }
         do {
-            var selected = try selectedContributor(for: sampleType)
-            if selected == nil, permissionFailure == nil {
-                let inventory = try await availableContributors(for: sampleType, rankAt: now)
-                selected = try resolveContributor(for: sampleType, from: inventory)
+            let selected = if permissionFailure == nil {
+                try await contributor(for: sampleType, now: now)
+            } else {
+                try selectedContributor(for: sampleType)
             }
             guard let selected else {
                 return permissionFailure.map { .init(status: .failed($0), series: [:], lastReadByField: [:]) }

@@ -3,7 +3,7 @@ import Foundation
 import HealthAnalysisCore
 import HealthKit
 
-actor AnalysisHealthFixture: HealthHistoryReader {
+actor AnalysisHealthFixture: DiscoveryHealthReader {
     let count: Int
     let hasAlternateSource: Bool
     nonisolated let numericStart: Date?
@@ -55,6 +55,21 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         var contributors = [HealthContributorInventory.Entry(contributor: watch, recentDayCount: 0)]
         if hasAlternateSource { contributors.append(.init(contributor: phone, recentDayCount: 0)) }
         return HealthContributorInventory(contributors: contributors, preferredID: watch.id)
+    }
+
+    func probe(_ scope: HealthReadScope, days: [DateInterval], limitPerDay: Int) throws -> [HealthObservation] {
+        guard authorizedTypes.contains(scope.sampleType) else { throw HealthReadFailure.queryFailed }
+        guard scope.sampleType == HKQuantityTypeIdentifier.restingHeartRate.rawValue, let start = numericStart else { return [] }
+        let source = scope.contributor == phone.id ? phone : watch
+        return days.flatMap { day -> [HealthObservation] in
+            let index = Calendar.current.dateComponents([.day], from: start, to: day.start).day ?? -1
+            guard index >= 0, index < Self.numericDays(for: count) else { return [] }
+            return (0..<min(limitPerDay, count - index * 1_000)).map { offset in
+                let time = day.start.addingTimeInterval(Double(8 * 3_600 + offset))
+                return HealthObservation(variable: scope.sampleType, record: UUID(), start: time, end: time,
+                                         contributor: source, value: .quantity(numericValue(on: index), unit: "count/min"))
+            }
+        }
     }
 
     func read(_ scope: HealthReadScope) async throws -> HealthReadBatch {

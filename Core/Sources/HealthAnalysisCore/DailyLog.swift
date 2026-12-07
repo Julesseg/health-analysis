@@ -105,6 +105,7 @@ public struct LogQuantityField: Identifiable {
 }
 
 struct DailyLog: Codable, Sendable {
+    var needsFirstUseSetup: Bool?
     var quantities: [LogQuantity] = []
     var entries: [LogDay: [UUID: Decimal]] = [:]
     var confirmedDays: [LogDay: [UUID: Decimal]]?
@@ -120,7 +121,7 @@ struct DailyLog: Codable, Sendable {
             }
             return log
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return Self()
+            return Self(needsFirstUseSetup: !HealthImportStorage(logURL: url).exists)
         }
     }
 

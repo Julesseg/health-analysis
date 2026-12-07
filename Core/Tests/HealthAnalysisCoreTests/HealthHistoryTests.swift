@@ -4,24 +4,40 @@ import Testing
 
 struct HealthHistoryTests {
     @MainActor
-    @Test func requestingAccessForTheCatalogDoesNotDiscoverSourcesOrReadHistory() async throws {
-        let fixture = HistoryFixture(observations: [])
-        let session = HealthAnalysisSession(
-            storeURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
-            healthCatalog: [
-                .init(identifier: "steps", sampleType: "steps", name: "Steps", unit: "count", dailySummary: .sum),
-                .init(identifier: "workout/duration", sampleType: "workout", name: "Workout duration", unit: "min", dailySummary: .sum),
-                .init(identifier: "workout/heart-rate", sampleType: "workout", name: "Workout heart rate", unit: "count/min", dailySummary: .mean)
-            ],
-            healthReader: fixture
-        )
+    @Test(arguments: [Set<String>(), ["steps"]])
+    func skippingFirstUseSetupKeepsTheWholeCatalogWithoutReadingHistory(sharedFields: Set<String>) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let measurements = [observation("steps", .now, "phone"), observation("workout/duration", .now, "watch")]
+        let fixture = HistoryFixture(observations: measurements.filter { sharedFields.contains($0.variable) })
+        let catalog: [ImportedHealthVariable] = [
+            .init(identifier: "steps", sampleType: "steps", name: "Steps", unit: "count", dailySummary: .sum),
+            .init(identifier: "workout/duration", sampleType: "workout", name: "Workout duration", unit: "min", dailySummary: .sum),
+            .init(identifier: "workout/heart-rate", sampleType: "workout", name: "Workout heart rate", unit: "count/min", dailySummary: .mean)
+        ]
+        func open() -> HealthAnalysisSession {
+            HealthAnalysisSession(storeURL: directory.appendingPathComponent("DailyLog.json"), healthCatalog: catalog, healthReader: fixture)
+        }
 
+        var session = open()
+        #expect(session.needsFirstUseSetup)
+        #expect(await fixture.authorizations.isEmpty)
         try await session.requestHealthAccess()
+        try session.finishFirstUseSetup()
 
+        #expect(!session.needsFirstUseSetup)
+        let reopened = open()
+        #expect(!reopened.needsFirstUseSetup)
+        #expect(reopened.tab == .analysis)
+        #expect(reopened.customAnalysisVariables.isEmpty)
+        #expect(AnalysisVariable.matching("workout", in: reopened.healthAnalysisVariables).count == 2)
         #expect(await fixture.authorizations == [["steps", "workout/duration", "workout/heart-rate"]])
         #expect(await fixture.categoryAuthorizations.isEmpty)
         #expect(await fixture.sourceRequests.isEmpty)
         #expect(await fixture.requests.isEmpty)
+
+        let history = await reopened.prepareHealthHistory(inputs: [.health("steps")], output: .health("workout/duration"))
+        #expect(history.map(\.status) == [sharedFields.contains("steps") ? .available : .empty, .empty])
     }
 
     @MainActor
@@ -58,7 +74,9 @@ struct HealthHistoryTests {
         #expect(result[1].measurements.map(\.contributor.id) == ["phone", "phone"])
 
         await fixture.setPreferred(["sdnn": "phone"])
-        let reopened = await open().prepareHealthHistory(inputs: [sdnn], output: rmssd, refresh: true, now: now)
+        let returningSession = open()
+        #expect(!returningSession.needsFirstUseSetup)
+        let reopened = await returningSession.prepareHealthHistory(inputs: [sdnn], output: rmssd, refresh: true, now: now)
         #expect(reopened[0].measurements == result[0].measurements)
         #expect(await fixture.sourceRequests.sorted() == ["rmssd", "sdnn"])
     }

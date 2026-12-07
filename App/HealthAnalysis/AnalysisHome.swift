@@ -22,8 +22,22 @@ struct AnalysisHome: View {
                         }
                     } else {
                         List {
+                            let pending = analyses.filter {
+                                if case .updating = session.refreshStatus(for: $0.id) { return true }
+                                return false
+                            }.count
+                            if pending > 1 { Text("Refreshing \(pending) saved analyses…") }
                             ForEach(analyses) { analysis in
-                                NavigationLink(analysis.title, value: AnalysisRoute.saved(analysis.id))
+                                NavigationLink(value: AnalysisRoute.saved(analysis.id)) {
+                                    VStack(alignment: .leading) {
+                                        Text(analysis.title)
+                                        switch session.refreshStatus(for: analysis.id) {
+                                        case .updating(let phase): AnalysisProgress(phase: phase)
+                                        case .needsRetry: Text("Refresh needed").font(.caption).foregroundStyle(.secondary)
+                                        case .idle: EmptyView()
+                                        }
+                                    }
+                                }
                             }
                             discover
                         }

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Binding var session: HealthAnalysisSession
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showingSettings = false
 
     var body: some View {
@@ -15,6 +16,9 @@ struct ContentView: View {
                     LogView(session: $session)
                 }
             }
+        }
+        .onChange(of: scenePhase == .active && session.savedAnalyses != nil, initial: true) { _, active in
+            if active { Task { await session.refreshSavedAnalysesIfNeeded() } }
         }
         .sheet(isPresented: $showingSettings) {
             NavigationStack {

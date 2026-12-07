@@ -41,8 +41,8 @@ public struct HealthAnalysisSession {
     private let healthImport: HealthImport?
     private let numericAnalysis = NumericAnalysisWorker()
     private let analysisTimeZone: TimeZone
-    public private(set) var savedAnalyses: [SavedAnalysis]?
-    private var analysesURL: URL { storeURL.appendingPathExtension("analyses").appendingPathComponent("saved.json") }
+    private let savedStore: SavedAnalysisStore
+    public var savedAnalyses: [SavedAnalysis]? { savedStore.analyses }
     private let storeURL: URL
     private let quantityFormat: QuantityNumberFormat
     private var log: DailyLog?
@@ -61,6 +61,7 @@ public struct HealthAnalysisSession {
         healthReader: (any HealthHistoryReader)? = nil
     ) {
         self.storeURL = storeURL
+        savedStore = SavedAnalysisStore(logURL: storeURL)
         analysisTimeZone = timeZone
         healthImport = healthReader.map { HealthImport(catalog: healthCatalog, reader: $0, logURL: storeURL, timeZone: timeZone) }
         logDay = LogDay(today, timeZone: timeZone)
@@ -305,6 +306,7 @@ public struct HealthAnalysisSession {
         for id in changed { updated.analysisRevisions?[id] = UUID() }
         try updated.save(to: storeURL)
         log = updated
+        savedStore.interruptRefreshes(using: changed)
         failedDayConfirmations = failedDayConfirmations.filter { pendingDayReview(on: $0) != nil }
     }
 }
@@ -474,7 +476,18 @@ extension HealthAnalysisSession {
         _ contributor: String, for category: String, now: Date = .now
     ) async throws -> PreparedHealthHistory.Status {
         guard let healthImport else { throw HealthReadFailure.unavailable }
-        return try await healthImport.selectContributor(contributor, for: category, now: now)
+        let fields = Set(healthImport.catalog.filter { $0.sampleType == category }.map { AnalysisVariable.ID.health($0.identifier) })
+        let affected = (savedAnalyses ?? []).filter { !$0.configuration.variables.isDisjoint(with: fields) }
+        let token = affected.isEmpty ? nil : savedStore.begin(affected, day: nil)
+        defer { if let token { savedStore.finish(affected.map(\.id), token: token) } }
+        let status = try await healthImport.selectContributor(contributor, for: category, now: now)
+        if let token {
+            switch status {
+            case .available, .empty: await update(affected, token: token, refreshHistory: false, now: now)
+            case .failed: break
+            }
+        }
+        return status
     }
 
     @MainActor
@@ -515,6 +528,16 @@ extension HealthAnalysisSession {
         inputs: Set<AnalysisVariable.ID>, output: AnalysisVariable.ID, refresh: Bool = false, now: Date = .now,
         progress: (NumericAnalysisPhase) -> Void = { _ in }
     ) async -> NumericAnalysisResult {
+        await calculate(inputs: inputs, output: output, progress: progress) {
+            await prepareHealthHistory(inputs: inputs, output: output, refresh: refresh, now: now)
+        }
+    }
+
+    @MainActor
+    private func calculate(
+        inputs: Set<AnalysisVariable.ID>, output: AnalysisVariable.ID,
+        progress: (NumericAnalysisPhase) -> Void, read: () async -> [PreparedHealthVariable]
+    ) async -> NumericAnalysisResult {
         let catalog = customAnalysisVariables + healthAnalysisVariables
         let inputVariables = catalog.filter { inputs.contains($0.id) }
         let outputVariable = catalog.first { $0.id == output }
@@ -534,7 +557,7 @@ extension HealthAnalysisSession {
         let health: [PreparedHealthVariable]
         if hasHealth {
             progress(.reading)
-            health = await prepareHealthHistory(inputs: inputs, output: output, refresh: refresh, now: now)
+            health = await read()
         } else {
             health = []
         }
@@ -544,15 +567,8 @@ extension HealthAnalysisSession {
 }
 
 extension HealthAnalysisSession {
-    public mutating func retryOpeningSavedAnalyses() {
-        guard savedAnalyses == nil else { return }
-        do {
-            savedAnalyses = try JSONDecoder().decode([SavedAnalysis].self, from: Data(contentsOf: analysesURL))
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            savedAnalyses = []
-        } catch {
-            savedAnalyses = nil
-        }
+    public func retryOpeningSavedAnalyses() {
+        savedStore.open()
     }
 
     public func defaultAnalysisTitle(for configuration: AnalysisConfiguration) -> String {
@@ -574,7 +590,7 @@ extension HealthAnalysisSession {
     }
 
     @discardableResult
-    public mutating func saveAnalysis(
+    public func saveAnalysis(
         id: UUID? = nil, title: String, configuration: AnalysisConfiguration, run: AnalysisRun? = nil
     ) throws -> UUID {
         guard var analyses = savedAnalyses else { throw CocoaError(.fileReadUnknown) }
@@ -592,12 +608,60 @@ extension HealthAnalysisSession {
         if let run {
             guard Set(run.result.inputs.map(\.id)) == configuration.inputs,
                   run.result.output?.id == configuration.output else { throw SavedAnalysisError.resultMismatch }
-            if run.result.coverage != nil { lastRun = run }
+            if run.result.coverage != nil, run.result.issue != .cancelled, run.completedAt >= (lastRun?.completedAt ?? .distantPast) {
+                lastRun = run
+            }
         }
         let analysis = SavedAnalysis(id: id ?? UUID(), title: title, configuration: configuration, lastRun: lastRun)
         if let index { analyses[index] = analysis } else { analyses.append(analysis) }
-        try HealthImportStorage.write(analyses, to: analysesURL, excludingFromBackup: analysesURL.deletingLastPathComponent())
-        savedAnalyses = analyses
+        try savedStore.write(analyses)
+        if previous?.configuration != configuration || previous?.lastRun?.completedAt != lastRun?.completedAt {
+            savedStore.clearRetry(analysis.id)
+        }
         return analysis.id
+    }
+
+    public func refreshStatus(for id: UUID) -> SavedAnalysisRefreshStatus { savedStore.status(for: id) }
+
+    @MainActor
+    public func refreshSavedAnalysis(_ id: UUID) async {
+        guard let analysis = savedAnalyses?.first(where: { $0.id == id }) else { return }
+        await refresh([analysis], now: .now)
+    }
+
+    @MainActor
+    public func refreshSavedAnalysesIfNeeded(now: Date = .now) async {
+        let day = LogDay(now, timeZone: analysisTimeZone)
+        guard let analyses = savedAnalyses else { return }
+        await refresh(analyses, now: now, day: day)
+    }
+
+    @MainActor
+    private func refresh(_ analyses: [SavedAnalysis], now: Date, day: LogDay? = nil) async {
+        guard let token = savedStore.begin(analyses, day: day) else { return }
+        defer { savedStore.finish(analyses.map(\.id), token: token) }
+        await update(analyses, token: token, refreshHistory: true, now: now)
+    }
+
+    @MainActor
+    private func update(_ analyses: [SavedAnalysis], token: UUID, refreshHistory: Bool, now: Date) async {
+        guard !analyses.isEmpty, !Task.isCancelled else { return }
+        let variables = Set(analyses.flatMap { $0.configuration.variables })
+        let health = await healthImport?.prepare(variables, refresh: refreshHistory, now: now) ?? []
+        for analysis in analyses {
+            guard !Task.isCancelled else { return }
+            guard savedStore.isActive(analysis.id, token: token) else { continue }
+            defer { savedStore.finish([analysis.id], token: token) }
+            savedStore.calculating(analysis.id, token: token)
+            let question = analysis.configuration
+            let selected = health.filter { question.variables.contains($0.id) }
+            guard !selected.contains(where: { $0.status == .empty && !$0.measurements.isEmpty }) else { continue }
+            let result = await calculate(inputs: question.inputs, output: question.output, progress: { _ in }) { selected }
+            guard !Task.isCancelled else { return }
+            if result.coverage != nil, result.issue != .cancelled {
+                let update = AnalysisRun(result: result, completedAt: .now, logRevisions: analysisLogRevisions(for: question.variables))
+                try? await savedStore.commit(update, to: analysis.id, token: token)
+            }
+        }
     }
 }

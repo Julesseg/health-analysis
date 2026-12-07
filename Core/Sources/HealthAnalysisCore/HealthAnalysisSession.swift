@@ -49,6 +49,7 @@ public struct HealthAnalysisSession {
     private var drafts: [FieldKey: Draft] = [:]
     private var failedDayConfirmations: Set<LogDay> = []
     public var isLogAvailable: Bool { log != nil }
+    public var needsFirstUseSetup: Bool { log?.needsFirstUseSetup == true }
     public var quantities: [LogQuantity] { log?.quantities ?? [] }
 
     public init(
@@ -71,6 +72,12 @@ public struct HealthAnalysisSession {
     public mutating func retryOpeningLog() {
         guard log == nil else { return }
         log = try? DailyLog.open(at: storeURL)
+    }
+
+    public mutating func finishFirstUseSetup() throws {
+        guard var updated = log, needsFirstUseSetup else { return }
+        updated.needsFirstUseSetup = nil
+        try persist(updated, changed: [])
     }
 
     public mutating func selectTab(_ tab: Tab, today: Date = .now, timeZone: TimeZone = .autoupdatingCurrent) {

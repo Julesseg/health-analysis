@@ -7,6 +7,8 @@ struct HealthImportStorage: Sendable {
         directory = logURL.appendingPathExtension("health")
     }
 
+    var exists: Bool { FileManager.default.fileExists(atPath: directory.path) }
+
     func load<Value: Decodable>(
         _ type: Value.Type, category: String, file: String, recoveringInvalidData: Bool = false
     ) throws -> Value? {

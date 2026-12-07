@@ -41,7 +41,8 @@ public struct HealthAnalysisSession {
     private let healthImport: HealthImport?
     private let numericAnalysis = NumericAnalysisWorker()
     private let analysisTimeZone: TimeZone
-    private var logRevisions: [UUID: UUID] = [:]
+    public private(set) var savedAnalyses: [SavedAnalysis]?
+    private var analysesURL: URL { storeURL.appendingPathExtension("analyses").appendingPathComponent("saved.json") }
     private let storeURL: URL
     private let quantityFormat: QuantityNumberFormat
     private var log: DailyLog?
@@ -64,6 +65,7 @@ public struct HealthAnalysisSession {
         logDay = LogDay(today, timeZone: timeZone)
         quantityFormat = QuantityNumberFormat(locale: locale)
         log = try? DailyLog.open(at: storeURL)
+        retryOpeningSavedAnalyses()
     }
 
     public mutating func retryOpeningLog() {
@@ -291,9 +293,11 @@ public struct HealthAnalysisSession {
     }
 
     private mutating func persist(_ updated: DailyLog, changed: [UUID]) throws {
+        var updated = updated
+        if updated.analysisRevisions == nil { updated.analysisRevisions = [:] }
+        for id in changed { updated.analysisRevisions?[id] = UUID() }
         try updated.save(to: storeURL)
         log = updated
-        for id in changed { logRevisions[id] = UUID() }
         failedDayConfirmations = failedDayConfirmations.filter { pendingDayReview(on: $0) != nil }
     }
 }
@@ -495,7 +499,7 @@ extension HealthAnalysisSession {
 extension HealthAnalysisSession {
     public func analysisLogRevisions(for selection: Set<AnalysisVariable.ID>) -> [UUID: UUID] {
         var revisions: [UUID: UUID] = [:]
-        for case .log(let id) in selection { revisions[id] = logRevisions[id] }
+        for case .log(let id) in selection { revisions[id] = log?.analysisRevisions?[id] }
         return revisions
     }
 
@@ -529,5 +533,64 @@ extension HealthAnalysisSession {
         }
         progress(.calculating)
         return await numericAnalysis.run(inputs: inputVariables, output: outputVariable, log: log, health: health, timeZone: timeZone)
+    }
+}
+
+extension HealthAnalysisSession {
+    public mutating func retryOpeningSavedAnalyses() {
+        guard savedAnalyses == nil else { return }
+        do {
+            savedAnalyses = try JSONDecoder().decode([SavedAnalysis].self, from: Data(contentsOf: analysesURL))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            savedAnalyses = []
+        } catch {
+            savedAnalyses = nil
+        }
+    }
+
+    public func defaultAnalysisTitle(for configuration: AnalysisConfiguration) -> String {
+        let variables = customAnalysisVariables + healthAnalysisVariables
+        let names = variables.filter { configuration.inputs.contains($0.id) }.map(\.name)
+        guard let output = variables.first(where: { $0.id == configuration.output }) else { return "" }
+        return "\(output.name) by \(names.formatted(.list(type: .and)))"
+    }
+
+    @MainActor
+    public func runAnalysis(
+        _ configuration: AnalysisConfiguration, refresh: Bool = false,
+        progress: (NumericAnalysisPhase) -> Void = { _ in }
+    ) async -> AnalysisRun {
+        let revisions = analysisLogRevisions(for: configuration.variables)
+        let result = await runNumericAnalysis(inputs: configuration.inputs, output: configuration.output,
+                                              refresh: refresh, progress: progress)
+        return AnalysisRun(result: result, completedAt: .now, logRevisions: revisions)
+    }
+
+    @discardableResult
+    public mutating func saveAnalysis(
+        id: UUID? = nil, title: String, configuration: AnalysisConfiguration, run: AnalysisRun? = nil
+    ) throws -> UUID {
+        guard var analyses = savedAnalyses else { throw CocoaError(.fileReadUnknown) }
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { throw SavedAnalysisError.missingTitle }
+        let index = analyses.firstIndex { $0.id == id }
+        if id != nil && index == nil { throw SavedAnalysisError.missingAnalysis }
+        let previous = index.map { analyses[$0] }
+        if previous?.configuration != configuration {
+            let ids = Set((customAnalysisVariables + healthAnalysisVariables).map(\.id))
+            guard !configuration.inputs.isEmpty, !configuration.inputs.contains(configuration.output),
+                  configuration.variables.isSubset(of: ids) else { throw SavedAnalysisError.invalidConfiguration }
+        }
+        var lastRun = previous?.configuration == configuration ? previous?.lastRun : nil
+        if let run {
+            guard Set(run.result.inputs.map(\.id)) == configuration.inputs,
+                  run.result.output?.id == configuration.output else { throw SavedAnalysisError.resultMismatch }
+            if run.result.coverage != nil { lastRun = run }
+        }
+        let analysis = SavedAnalysis(id: id ?? UUID(), title: title, configuration: configuration, lastRun: lastRun)
+        if let index { analyses[index] = analysis } else { analyses.append(analysis) }
+        try HealthImportStorage.write(analyses, to: analysesURL, excludingFromBackup: analysesURL.deletingLastPathComponent())
+        savedAnalyses = analyses
+        return analysis.id
     }
 }

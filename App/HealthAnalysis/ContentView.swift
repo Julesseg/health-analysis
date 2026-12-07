@@ -10,30 +10,7 @@ struct ContentView: View {
     var body: some View {
         TabView(selection: Binding(get: { session.tab }, set: { session.selectTab($0) })) {
             Tab("Analysis", systemImage: "chart.xyaxis.line", value: HealthAnalysisSession.Tab.analysis) {
-                NavigationStack {
-                    ContentUnavailableView {
-                        Label("No saved analyses yet.", systemImage: "chart.xyaxis.line")
-                    } actions: {
-                        NavigationLink("Discover") {
-                            ContentUnavailableView("Discovery is coming in a later build.", systemImage: "magnifyingglass")
-                                .navigationTitle("Discover")
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                    .navigationTitle("Analysis")
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Settings", systemImage: "gearshape") { showingSettings = true }
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            NavigationLink {
-                                AnalysisBuilder(session: $session)
-                            } label: {
-                                Label("New Analysis", systemImage: "plus")
-                            }
-                        }
-                    }
-                }
+                AnalysisHome(session: $session, showingSettings: $showingSettings)
             }
             Tab("Log", systemImage: "calendar", value: HealthAnalysisSession.Tab.log) {
                 NavigationStack {

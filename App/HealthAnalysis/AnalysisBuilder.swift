@@ -10,27 +10,46 @@ struct AnalysisBuilder: View {
     }
 
     @Binding var session: HealthAnalysisSession
-    @State private var inputs: Set<AnalysisVariable.ID> = []
+    let editing: SavedAnalysis?
+    let onSave: (UUID) -> Void
+    @State private var inputs: Set<AnalysisVariable.ID>
     @State private var output: AnalysisVariable.ID?
     @State private var picker: PickerRole?
     @State private var phase: NumericAnalysisPhase?
     @State private var isRunning = false
     @State private var showingResult = false
-    @State private var result: NumericAnalysisResult?
-    @State private var failedUpdate: [AnalysisHealthReport]?
-    @State private var resultLogRevisions: [UUID: UUID] = [:]
+    @State private var result: AnalysisRun?
+
+    init(session: Binding<HealthAnalysisSession>, editing: SavedAnalysis? = nil, onSave: @escaping (UUID) -> Void) {
+        _session = session
+        self.editing = editing
+        self.onSave = onSave
+        _inputs = State(initialValue: editing?.configuration.inputs ?? [])
+        _output = State(initialValue: editing?.configuration.output)
+    }
+
+    private var configuration: AnalysisConfiguration? {
+        output.map { AnalysisConfiguration(inputs: inputs, output: $0) }
+    }
 
     private var variables: [AnalysisVariable] { session.healthAnalysisVariables + session.customAnalysisVariables }
     private var inputVariables: [AnalysisVariable] { variables.filter { inputs.contains($0.id) } }
     private var outputVariable: AnalysisVariable? { variables.first { $0.id == output } }
     private var hasDistinctOutput: Bool { output.map { !inputs.contains($0) } ?? false }
-    private var canRun: Bool { !isRunning && !inputVariables.isEmpty && outputVariable != nil && hasDistinctOutput }
+    private var canRun: Bool { !isRunning && !inputs.isEmpty && inputVariables.count == inputs.count && outputVariable != nil && hasDistinctOutput }
 
     var body: some View {
         Form {
             Section {
                 selectionButton(.inputs, value: inputVariables.map(\.name).joined(separator: ", "))
-                selectionButton(.output, value: outputVariable?.name ?? "")
+                if inputVariables.count < inputs.count {
+                    Button("Remove unavailable inputs") {
+                        inputs = Set(inputVariables.map(\.id))
+                        result = nil
+                    }
+                    .disabled(isRunning)
+                }
+                selectionButton(.output, value: outputVariable?.name ?? (output == nil ? "" : "Unavailable"))
             } footer: {
                 if output != nil && !hasDistinctOutput {
                     Text("Choose an Output that isn’t already an Input.")
@@ -39,7 +58,7 @@ struct AnalysisBuilder: View {
                 }
             }
 
-            Button("Analyze") { run(presentResult: true) }
+            Button("Analyze", action: run)
                 .disabled(!canRun)
 
             if let phase {
@@ -52,15 +71,18 @@ struct AnalysisBuilder: View {
                 #endif
             }
         }
-        .navigationTitle("New Analysis")
+        .navigationTitle(editing == nil ? "New Analysis" : "Edit Analysis")
+        .toolbar {
+            if let configuration {
+                SaveAnalysisButton(session: $session, editing: editing, configuration: configuration,
+                                   run: result, onSave: onSave)
+                    .disabled(!canRun)
+            }
+        }
         .navigationDestination(isPresented: $showingResult) {
-            if let result {
-                AnalysisResultView(
-                    result: result, failedUpdate: failedUpdate, phase: phase,
-                    isStale: resultLogRevisions != session.analysisLogRevisions(for: inputs.union(output.map { [$0] } ?? [])),
-                    canRun: canRun,
-                    run: { run(presentResult: false) }
-                )
+            if let result, let configuration {
+                AnalysisResultPage(session: $session, configuration: configuration, run: result,
+                                   editing: editing, onSave: onSave)
             }
         }
         .sheet(item: $picker) { role in
@@ -106,32 +128,19 @@ struct AnalysisBuilder: View {
             case .output: output = selection.first
             }
             result = nil
-            failedUpdate = nil
         }
     }
 
-    private func run(presentResult: Bool) {
-        guard canRun, let outputVariable else { return }
-        let selectedInputs = inputs
-        let question = selectedInputs.union([outputVariable.id])
+    private func run() {
+        guard canRun, let configuration else { return }
         let snapshot = session
-        let revisions = snapshot.analysisLogRevisions(for: question)
         let refresh = result != nil
         isRunning = true
-        failedUpdate = nil
         Task {
-            let update = await snapshot.runNumericAnalysis(inputs: selectedInputs, output: outputVariable.id, refresh: refresh) {
-                phase = $0
-            }
-            if update.issue == .healthReadFailed, let result, result.issue == nil {
-                failedUpdate = update.health
-            } else {
-                result = update
-                resultLogRevisions = revisions
-            }
+            result = await snapshot.runAnalysis(configuration, refresh: refresh) { phase = $0 }
             phase = nil
-            if presentResult { showingResult = true }
             isRunning = false
+            showingResult = true
         }
     }
 }

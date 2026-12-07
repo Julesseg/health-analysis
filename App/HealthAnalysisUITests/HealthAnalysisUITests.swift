@@ -75,6 +75,22 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Fixture watch"].exists)
         XCTAssertFalse(app.staticTexts["Fixture phone"].exists)
         capture("Prepared History After Source Switch", app)
+
+        app.buttons["Save"].tap()
+        let save = app.navigationBars["Save Analysis"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        let title = "Blood glucose by Resting heart rate"
+        XCTAssertEqual(app.textFields["Title"].value as? String, title)
+        save.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["Edit"].waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        app.buttons[title].tap()
+        XCTAssertTrue(app.staticTexts["analysis-issue"].waitForExistence(timeout: 5))
+        app.buttons["Edit"].tap()
+        XCTAssertTrue(app.buttons["analysis-inputs"].label.contains("Resting heart rate"))
+        XCTAssertTrue(app.buttons["analysis-output"].label.contains("Blood glucose"))
     }
 
     @MainActor

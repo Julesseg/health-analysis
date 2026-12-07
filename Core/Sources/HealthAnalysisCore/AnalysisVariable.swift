@@ -1,7 +1,7 @@
 import Foundation
 
-public struct AnalysisVariable: Identifiable, Hashable, Sendable {
-    public enum ID: Hashable, Sendable {
+public struct AnalysisVariable: Identifiable, Hashable, Codable, Sendable {
+    public enum ID: Hashable, Codable, Sendable {
         case health(String)
         case log(UUID)
 
@@ -14,7 +14,7 @@ public struct AnalysisVariable: Identifiable, Hashable, Sendable {
     public let id: ID
     public let name: String
     public let unit: String?
-    enum Kind: Hashable, Sendable { case numeric, count, yesNo, rating([String]), category([LogOption]) }
+    enum Kind: Hashable, Codable, Sendable { case numeric, count, yesNo, rating([String]), category([LogOption]) }
     let kind: Kind
     public var isCount: Bool { kind == .count }
     public var isYesNo: Bool { kind == .yesNo }

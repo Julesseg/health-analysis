@@ -1,7 +1,7 @@
 import Foundation
 
-public struct NumericAnalysisExport: Encodable, Sendable {
-    struct Variable: Encodable {
+public struct NumericAnalysisExport: Codable, Sendable {
+    struct Variable: Codable {
         let name: String
         let unit: String?
         let isYesNo: Bool?
@@ -22,7 +22,7 @@ public struct NumericAnalysisExport: Encodable, Sendable {
         }
     }
 
-    struct Row: Encodable {
+    struct Row: Codable {
         let inputDay: LogDay
         let outputDay: LogDay
         let inputs: [Double]
@@ -30,7 +30,7 @@ public struct NumericAnalysisExport: Encodable, Sendable {
         let usesConfirmedDefault: Bool
     }
 
-    struct Estimate: Encodable {
+    struct Estimate: Codable {
         let slope: Double
         let lower95: Double
         let upper95: Double
@@ -40,7 +40,7 @@ public struct NumericAnalysisExport: Encodable, Sendable {
         let inputIndex: Int?
     }
 
-    struct Evidence: Encodable {
+    struct Evidence: Codable {
         let singleTransitionVariable: String?
         let effectiveDays: Int
         let maximumLagDays: Int
@@ -49,7 +49,7 @@ public struct NumericAnalysisExport: Encodable, Sendable {
         let maximumStandardizedIntervalHalfWidth: Double
     }
 
-    let formatVersion = 1
+    private(set) var formatVersion = 1
     let timeZone: String
     let inputs: [Variable]
     let output: Variable

@@ -65,7 +65,7 @@ final class SavedAnalysisStore {
     func open() async {
         guard analyses == nil else { return }
         if opening == nil {
-            opening = Task.detached { [url, recordURL] in
+            opening = Task.detached { @Sendable [url, recordURL] in
                 let saved = try Self.load([SavedAnalysis].self, from: url) ?? []
                 do {
                     return (saved, try Self.load(RefreshRecord.self, from: recordURL) ?? .init())

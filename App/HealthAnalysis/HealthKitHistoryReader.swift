@@ -154,7 +154,8 @@ actor HealthKitHistoryReader: HealthHistoryReader {
                 HealthObservation(
                     variable: family.id(for: field), record: sample.uuid, component: component.identity,
                     start: component.interval?.start ?? sample.startDate, end: component.interval?.end ?? sample.endDate,
-                    contributor: component.contributor ?? contributor, value: component.value, dimensions: component.dimensions
+                    contributor: component.contributor ?? contributor, value: component.value, dimensions: component.dimensions,
+                    timeZoneIdentifier: sample.metadata?[HKMetadataKeyTimeZone] as? String
                 )
             }
         }
@@ -181,7 +182,7 @@ actor HealthKitHistoryReader: HealthHistoryReader {
             observations.append(HealthObservation(
                 variable: type.identifier, record: id, component: String(offset),
                 start: point.dateInterval.start, end: point.dateInterval.end,
-                contributor: contributor, value: value
+                contributor: contributor, value: value, timeZoneIdentifier: point.sample?.metadata?[HKMetadataKeyTimeZone] as? String
             ))
         }
         return observations
@@ -202,7 +203,8 @@ actor HealthKitHistoryReader: HealthHistoryReader {
                     component: String(beat.timeIntervalSinceStart),
                     start: sample.startDate.addingTimeInterval(previous),
                     end: sample.startDate.addingTimeInterval(beat.timeIntervalSinceStart),
-                    contributor: contributor, value: .quantity((beat.timeIntervalSinceStart - previous) * 1000, unit: unit)
+                    contributor: contributor, value: .quantity((beat.timeIntervalSinceStart - previous) * 1000, unit: unit),
+                    timeZoneIdentifier: sample.metadata?[HKMetadataKeyTimeZone] as? String
                 ))
             }
             previous = beat.timeIntervalSinceStart
@@ -228,7 +230,8 @@ actor HealthKitHistoryReader: HealthHistoryReader {
                 observations.append(HealthObservation(
                     variable: family.id(for: field), record: sample.uuid,
                     component: String(index), start: location.timestamp, end: location.timestamp,
-                    contributor: source, value: .quantity(value, unit: unit)
+                    contributor: source, value: .quantity(value, unit: unit),
+                    timeZoneIdentifier: sample.metadata?[HKMetadataKeyTimeZone] as? String
                 ))
             }
             index += 1

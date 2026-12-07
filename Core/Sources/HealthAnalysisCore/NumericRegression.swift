@@ -46,6 +46,20 @@ enum NumericRegression {
         guard rows.count >= minimumObservations(inputCount: inputs.count, categories: categoryGroups) else {
             return .unavailable(.insufficientObservations)
         }
+        var rows = rows
+        var output = output
+        for (index, variable) in inputs.enumerated() where variable.isClockTime {
+            guard let minutes = unwrappedClockMinutes(rows.map { $0[index] }) else {
+                return .unavailable(.ambiguousClockRange, limitingColumn: index)
+            }
+            for row in rows.indices { rows[row][index] = minutes[row] / 60 }
+        }
+        if outputVariable.isClockTime {
+            guard let minutes = unwrappedClockMinutes(output) else {
+                return .unavailable(.ambiguousClockRange, limitingColumn: inputs.count)
+            }
+            output = minutes
+        }
         let variables = inputs + [outputVariable]
         let categories = Dictionary(uniqueKeysWithValues: categoryGroups.map { ($0.id, $0) })
         for (index, variable) in variables.enumerated() {
@@ -87,6 +101,17 @@ enum NumericRegression {
         }
         return .estimated(Fit(effects: effects.sorted { $0.inputIndex < $1.inputIndex }, singleTransitionVariable: singleTransition,
                               effectiveDays: effectiveDays, dependenceLag: dependenceLag, relativeHalfWidth: relativeHalfWidth, chart: nil))
+    }
+
+    private static func unwrappedClockMinutes(_ values: [Double]) -> [Double]? {
+        let anchor = values[0]
+        let minutes = values.map { value in
+            if value - anchor >= 720 { return value - 1_440 }
+            if value - anchor <= -720 { return value + 1_440 }
+            return value
+        }
+        guard let first = minutes.min(), let last = minutes.max(), last - first < 720 else { return nil }
+        return minutes
     }
 
     private static func fitOutcome(
@@ -288,7 +313,7 @@ enum NumericRegression {
     }
 
     private static func singleTransitionName(_ variable: AnalysisVariable, values: [Double]) -> String? {
-        guard variable.isYesNo || variable.ratingLevels != nil || variable.categoryOptions != nil,
+        guard variable.isClockTime || variable.isYesNo || variable.ratingLevels != nil || variable.categoryOptions != nil,
               changesOnlyOnce(values) else { return nil }
         return variable.name
     }
@@ -299,9 +324,10 @@ enum NumericRegression {
     }
 
     private static func sparseIssue(for variable: AnalysisVariable, values: [Double]) -> NumericAnalysisResult.Issue? {
-        guard variable.isCount || variable.isYesNo || variable.ratingLevels != nil else { return nil }
+        guard variable.isClockTime || variable.isCount || variable.isYesNo || variable.ratingLevels != nil else { return nil }
         let frequencies = values.reduce(into: [Double: Int]()) { $0[$1, default: 0] += 1 }
         guard values.count - (frequencies.values.max() ?? 0) < minimumVariationDays else { return nil }
+        if variable.isClockTime { return .sparseClock }
         if variable.isYesNo { return .sparseYesNo }
         return variable.isCount ? .sparseCounts : .sparseRating
     }

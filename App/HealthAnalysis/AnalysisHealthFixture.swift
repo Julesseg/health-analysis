@@ -8,6 +8,7 @@ actor AnalysisHealthFixture: HealthHistoryReader {
     let hasAlternateSource: Bool
     nonisolated let numericStart: Date?
     private nonisolated let adjusted: Bool
+    private nonisolated let categories: Bool
     private let watch = HealthContributor(id: "fixture.watch", name: "Fixture watch")
     private let phone = HealthContributor(id: "fixture.phone", name: "Fixture phone")
     private var authorizedTypes = Set<String>()
@@ -22,16 +23,18 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         return AnalysisHealthFixture(
             count: count,
             hasAlternateSource: ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_ALTERNATE_SOURCE"] == "1",
-            numeric: numeric == "1" || numeric == "adjusted",
+            numeric: numeric == "1" || numeric == "adjusted" || numeric == "categories",
             adjusted: numeric == "adjusted",
+            categories: numeric == "categories",
             holdsReadForProgress: ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_PENDING_READ"] == "1"
         )
     }()
 
-    init(count: Int, hasAlternateSource: Bool, numeric: Bool, adjusted: Bool, holdsReadForProgress: Bool) {
+    init(count: Int, hasAlternateSource: Bool, numeric: Bool, adjusted: Bool, categories: Bool, holdsReadForProgress: Bool) {
         self.count = count
         self.hasAlternateSource = hasAlternateSource
         self.adjusted = adjusted
+        self.categories = categories
         self.holdsReadForProgress = holdsReadForProgress
         numericStart = numeric ? Calendar.current.date(byAdding: .day, value: -Self.numericDays(for: count),
                                                        to: Calendar.current.startOfDay(for: .now)) : nil
@@ -103,6 +106,10 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         calendar.timeZone = .autoupdatingCurrent
         guard let first = calendar.date(byAdding: .day, value: -1, to: start) else { return }
         let firstDay = LogDay(first, timeZone: calendar.timeZone)
+        if categories {
+            seedCategoryLog(in: &session, from: first, calendar: calendar)
+            return
+        }
         let variables = adjusted
             ? [("Training load", "W"), ("Training duration", "min"), ("Training sum", "W")]
             : [("Caffeine", "mg")]
@@ -143,6 +150,25 @@ actor AnalysisHealthFixture: HealthHistoryReader {
             for (id, value) in zip(countIDs, [effort, index < 3 ? 1 : 0]) {
                 session.editCount(id, on: day, text: String(value))
             }
+        }
+    }
+
+    private nonisolated func seedCategoryLog(in session: inout HealthAnalysisSession, from first: Date, calendar: Calendar) {
+        guard session.logVariables.isEmpty else { return }
+        let day = LogDay(first, timeZone: calendar.timeZone)
+        let places = ["Trail", "Office", "Studio", "Unused"].map { LogOption(label: $0) }
+        let moods = ["Focused", "Relaxed", "Restless"].map { LogOption(label: $0) }
+        guard let location = try? session.createLogVariable(name: "Work location", kind: .category(places), startDay: day),
+              let mood = try? session.createLogVariable(name: "Evening mood", kind: .category(moods), startDay: day),
+              let rare = try? session.createLogVariable(name: "Rare setting", kind: .category(places), startDay: day) else { return }
+        let placePattern = [1, 1, 1, 1, 1, 0, 0, 0, 2, 2]
+        let moodPattern = [0, 0, 1, 2, 0, 0, 1, 1, 2, 1]
+        for index in 0..<Self.numericDays(for: count) {
+            guard let date = calendar.date(byAdding: .day, value: index, to: first) else { continue }
+            let day = LogDay(date, timeZone: calendar.timeZone)
+            session.editTypedValue(location.id, on: day, value: .option(places[placePattern[index % 10]].id))
+            session.editTypedValue(mood.id, on: day, value: .option(moods[moodPattern[index % 10]].id))
+            session.editTypedValue(rare.id, on: day, value: .option(places[index < 3 ? 0 : 1].id))
         }
     }
 

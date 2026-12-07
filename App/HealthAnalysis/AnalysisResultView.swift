@@ -24,7 +24,7 @@ struct AnalysisResultView: View {
     var body: some View {
         List {
             Section {
-                if result.inputs.count == 1, let effect = result.effects.first, let output = result.output {
+                if result.effects.count == 1, let effect = result.effects.first, let output = result.output {
                     Text(conclusion(effect, output: output))
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
@@ -53,6 +53,9 @@ struct AnalysisResultView: View {
                             .foregroundStyle(.secondary)
                     } else if issue == .sparseRating {
                         Text("Need at least \(result.minimumVariationDays) aligned days with a rating other than the most common one.")
+                            .foregroundStyle(.secondary)
+                    } else if issue == .sparseCategory {
+                        Text("Need at least \(result.minimumVariationDays) aligned days in each observed category.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -85,14 +88,14 @@ struct AnalysisResultView: View {
                             Text(variableLabel(effect.input))
                                 .font(.headline)
                                 .accessibilityAddTraits(.isHeader)
-                            if result.inputs.count > 1 {
+                            if result.effects.count > 1 {
                                 Text(conclusion(effect, output: output))
                                     .font(.subheadline)
                                     .accessibilityIdentifier("analysis-conclusion")
                             }
                             Text(effectLabel(effect, output: output))
                                 .accessibilityIdentifier("analysis-effect")
-                            Text(intervalLabel(effect.interval, output: output))
+                            Text(intervalLabel(effect, output: output))
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                             if effect.interval.contains(0), effect.interval.lowerBound < effect.interval.upperBound {
@@ -114,11 +117,43 @@ struct AnalysisResultView: View {
                     if output.ratingLevels != nil {
                         Text("Percentile points describe differences in where ratings fall among these aligned days, not differences between rating labels.")
                     }
+                    if result.categoryGroups.contains(where: { $0.reference != nil }) {
+                        Text("Category Inputs compare each observed group with the reference group.")
+                    }
+                    if !result.categoryGroups.isEmpty {
+                        Text("Intervals describe individual comparisons, not all comparisons together.")
+                    }
+                    if result.effects.contains(where: { $0.outputCategory != nil }) {
+                        Text("For a category Output, each estimate describes how the chance of one named category differs with the Input.")
+                    }
                     if result.inputs.count > 1 {
                         Text("Each estimate accounts for the other selected inputs. Associations do not establish cause.")
                     } else {
                         Text("Associations do not establish cause.")
                     }
+                }
+            }
+
+            ForEach(result.categoryGroups) { category in
+                Section {
+                    ForEach(category.groups) { group in
+                        LabeledContent {
+                            if group.observations == 0 {
+                                Text("Not observed")
+                            } else if group.observations < result.minimumVariationDays {
+                                Text("\(group.observations) aligned days · Sparse")
+                            } else if group.id == category.reference?.id {
+                                Text("\(group.observations) aligned days · Reference")
+                            } else {
+                                Text("\(group.observations) aligned days")
+                            }
+                        } label: {
+                            Text(group.option.label)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                } header: {
+                    Text("\(variableLabel(category.variable)) categories")
                 }
             }
 
@@ -157,7 +192,11 @@ struct AnalysisResultView: View {
                 Section("About this confidence") {
                     LabeledContent("Effective days (estimate)", value: days.formatted())
                     if let variable = result.singleTransitionVariable {
-                        Text("\(variable) changed only once across the aligned dates. The comparison may reflect other changes over time, so confidence is low.")
+                        if result.categoryGroups.contains(where: { $0.variable.name == variable }) {
+                            Text("A category comparison for \(variable) separates earlier and later dates. It may reflect other changes over time, so confidence is low.")
+                        } else {
+                            Text("\(variable) changed only once across the aligned dates. The comparison may reflect other changes over time, so confidence is low.")
+                        }
                     }
                     Text("A small or near-zero association can have high confidence when its estimate is precise.")
                     Text("The grade considers overlap, confirmed defaults, and interval width. Uncertainty accounts for dependence up to \(lag) calendar days.")
@@ -217,32 +256,48 @@ struct AnalysisResultView: View {
     }
 
     private func effectLabel(_ effect: NumericAnalysisEffect, output: AnalysisVariable) -> LocalizedStringKey {
-        let value = number(effect.estimate * displayScale(output))
-        let unit = effectUnit(output)
+        let value = number(effect.estimate * displayScale(output, effect: effect))
+        let unit = effectUnit(output, effect: effect)
+        if let comparison = effect.categoryComparison { return "\(value) \(unit) for \(comparison.group.label) versus \(comparison.reference.label)" }
         if let (higher, lower) = ratingEndpoints(effect) { return "\(value) \(unit) for \(higher) versus \(lower)" }
         if effect.input.isYesNo { return "\(value) \(unit) for Yes versus No" }
         return "\(value) \(unit) per \(effect.input.unit ?? "")"
     }
 
-    private func displayScale(_ output: AnalysisVariable) -> Double {
-        output.isYesNo || output.ratingLevels != nil ? 100 : 1
+    private func displayScale(_ output: AnalysisVariable, effect: NumericAnalysisEffect) -> Double {
+        output.isYesNo || output.ratingLevels != nil || effect.outputCategory != nil ? 100 : 1
     }
 
-    private func effectUnit(_ output: AnalysisVariable) -> String {
+    private func effectUnit(_ output: AnalysisVariable, effect: NumericAnalysisEffect) -> String {
         if output.ratingLevels != nil { return String(localized: "percentile points") }
-        if output.isYesNo { return String(localized: "percentage points") }
+        if output.isYesNo || effect.outputCategory != nil { return String(localized: "percentage points") }
         return output.unit ?? ""
     }
 
-    private func intervalLabel(_ interval: ClosedRange<Double>, output: AnalysisVariable) -> LocalizedStringKey {
-        if output.isYesNo || usesRatings {
-            let scale = displayScale(output)
-            return "Approx. 95% interval: \(number(scale * interval.lowerBound)) to \(number(scale * interval.upperBound)) \(effectUnit(output))"
+    private func intervalLabel(_ effect: NumericAnalysisEffect, output: AnalysisVariable) -> LocalizedStringKey {
+        let interval = effect.interval
+        if output.isYesNo || usesRatings || effect.outputCategory != nil || effect.categoryComparison != nil {
+            let scale = displayScale(output, effect: effect)
+            return "Approx. 95% interval: \(number(scale * interval.lowerBound)) to \(number(scale * interval.upperBound)) \(effectUnit(output, effect: effect))"
         }
         return "Approx. 95% interval: \(number(interval.lowerBound)) to \(number(interval.upperBound))"
     }
 
     private func conclusion(_ effect: NumericAnalysisEffect, output: AnalysisVariable) -> LocalizedStringKey {
+        if effect.categoryComparison != nil || effect.outputCategory != nil {
+            let name = if let category = effect.outputCategory { String(localized: "chance of \(category.label) for \(output.name)") }
+                       else if output.isYesNo { String(localized: "chance of Yes for \(output.name)") }
+                       else if output.ratingLevels != nil { String(localized: "\(output.name) ratings") }
+                       else { output.name }
+            if let comparison = effect.categoryComparison {
+                if effect.interval.lowerBound > 0 { return "Higher \(name) for \(comparison.group.label) versus \(comparison.reference.label)" }
+                if effect.interval.upperBound < 0 { return "Lower \(name) for \(comparison.group.label) versus \(comparison.reference.label)" }
+                return "No clear difference in \(name) for \(comparison.group.label) versus \(comparison.reference.label)"
+            }
+            if effect.interval.lowerBound > 0 { return "Higher \(name) with \(effect.input.name)" }
+            if effect.interval.upperBound < 0 { return "Lower \(name) with \(effect.input.name)" }
+            return "No clear difference in \(name) with \(effect.input.name)"
+        }
         if usesRatings {
             let name = if output.ratingLevels != nil { String(localized: "\(output.name) ratings") }
                        else if output.isYesNo { String(localized: "chance of Yes for \(output.name)") }
@@ -407,6 +462,9 @@ struct AnalysisResultView: View {
             if issue == .sparseRating {
                 return "Too little rating variation in \(variableLabel(variable))."
             }
+            if issue == .sparseCategory {
+                return "Too few days in a category for \(variableLabel(variable))."
+            }
         }
         return issue.message
     }
@@ -444,7 +502,7 @@ private extension NumericAnalysisResult.Issue {
         switch self {
         case .invalidSelection: "Choose at least one Input and a different Output."
         case .logUnavailable: "Couldn’t open the daily log."
-        case .unsupportedVariables: "Choose quantities, counts, yes/no variables, or ordered ratings for this analysis."
+        case .unsupportedVariables: "Choose quantities, counts, yes/no variables, ratings, or Daily Log categories for this analysis."
         case .healthReadFailed: "Couldn’t read the selected Apple Health measurements."
         case .insufficientObservations: "There aren’t enough aligned observations to estimate an association."
         case .inadequateVariation: "At least one selected variable doesn’t vary enough across the aligned dates."
@@ -454,6 +512,9 @@ private extension NumericAnalysisResult.Issue {
         case .sparseRating: "At least one rating varies too little to estimate an association."
         case .ratingUncertaintyUnavailable: "These aligned days leave too little variation to estimate rating uncertainty."
         case .ratingContrastOutOfRange: "The fitted rating comparison falls outside the possible range. Try a different selection."
+        case .sparseCategory: "At least one category has too few aligned days to estimate an association."
+        case .categoryUncertaintyUnavailable: "These aligned days leave too little variation to estimate category uncertainty."
+        case .categoryContrastOutOfRange: "The fitted category comparison falls outside the possible range. Try a different selection."
         case .indistinguishableInputs: "The selected Inputs vary too closely together to distinguish their associations."
         case .cancelled: "The analysis didn’t finish. Run it again to retry."
         }

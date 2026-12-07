@@ -366,6 +366,46 @@ final class HealthAnalysisUITests: XCTestCase {
     }
 
     @MainActor
+    func testComparesLabeledCategoriesAndExplainsSparseGroups() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "80000"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "categories"
+        app.launch()
+
+        app.buttons["New Analysis"].tap()
+        let output = app.buttons["analysis-output"]
+        selectLogVariable("Work location", from: app.buttons["analysis-inputs"], in: app)
+        app.navigationBars.buttons["Close"].tap()
+        app.navigationBars.buttons["Done"].tap()
+        selectLogVariable("Evening mood", from: output, in: app)
+        app.buttons["Analyze"].tap()
+
+        let conclusion = app.staticTexts["Lower chance of Focused for Evening mood for Studio versus Office"]
+        XCTAssertTrue(conclusion.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["-60 percentage points for Studio versus Office"].exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Approx. 95% interval")).firstMatch.exists)
+        capture("Named Category Comparisons", app)
+
+        let reference = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "40 aligned days · Reference")).firstMatch
+        for _ in 0..<7 where !reference.isHittable { app.swipeUp() }
+        XCTAssertTrue(reference.isHittable, app.debugDescription)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Not observed")).firstMatch.exists)
+        capture("Category Coverage", app)
+
+        app.navigationBars["Analysis Result"].buttons.firstMatch.tap()
+        selectLogVariable("Rare setting", from: output, in: app)
+        app.buttons["Analyze"].tap()
+        let issue = app.staticTexts["analysis-issue"]
+        XCTAssertTrue(issue.waitForExistence(timeout: 5))
+        XCTAssertEqual(issue.label, "Too few days in a category for Rare setting.")
+        XCTAssertFalse(app.staticTexts["analysis-effect"].exists)
+        capture("Sparse Category Result", app)
+    }
+
+    @MainActor
     func testComparesOrderedRatingsAndExplainsSparseVariation() {
         continueAfterFailure = false
         let app = XCUIApplication()

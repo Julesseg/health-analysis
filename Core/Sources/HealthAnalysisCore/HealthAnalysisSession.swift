@@ -483,7 +483,9 @@ extension HealthAnalysisSession {
                     AnalysisVariable(id: .log(variable.id), name: variable.name, kind: .rating(options.map(\.label)))
                 case .yesNo:
                     AnalysisVariable(id: .log(variable.id), name: variable.name, kind: .yesNo)
-                case .category, .time:
+                case .category(let options):
+                    AnalysisVariable(id: .log(variable.id), name: variable.name, kind: .category(options))
+                case .time:
                     AnalysisVariable(id: .log(variable.id), name: variable.name)
                 }
             }

@@ -17,8 +17,8 @@ struct AnalysisResultView: View {
     let failedUpdate: [AnalysisHealthReport]?
     let phase: NumericAnalysisPhase?
     let isStale: Bool
-    let canRun: Bool
-    let run: () -> Void
+    let lastUpdated: Date?
+    let needsRetry: Bool
     @Environment(\.locale) private var locale
 
     var body: some View {
@@ -32,6 +32,15 @@ struct AnalysisResultView: View {
                     Text(effectLabel(effect, output: output))
                         .accessibilityIdentifier("analysis-effect")
                 }
+                if let lastUpdated {
+                    let date = Text(lastUpdated, format: .dateTime.year().month().day().hour().minute().second())
+                    LabeledContent("Last updated") { date }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Last updated")
+                        .accessibilityValue(date)
+                        .accessibilityIdentifier("analysis-last-updated")
+                }
+                if needsRetry { Text("Couldn’t update this analysis. Tap Refresh to try again.") }
                 if let issue = result.issue {
                     Text(issueMessage(issue))
                         .font(.headline)
@@ -85,7 +94,8 @@ struct AnalysisResultView: View {
                     }
                 }
                 if isStale {
-                    Text("Log records changed. Run again to update this result.")
+                    Text(lastUpdated == nil ? "Log records changed. Run again to update this result."
+                                            : "Log records changed. Tap Refresh to update this result.")
                         .accessibilityIdentifier("analysis-stale")
                 }
                 if failedUpdate != nil {
@@ -265,14 +275,6 @@ struct AnalysisResultView: View {
                     .padding(.horizontal)
                     .padding(.vertical, 8)
                     .background(.bar)
-            }
-        }
-        .navigationTitle("Analysis Result")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Run again", action: run)
-                    .disabled(!canRun)
             }
         }
     }

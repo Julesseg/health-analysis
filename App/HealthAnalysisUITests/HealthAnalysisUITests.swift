@@ -93,6 +93,15 @@ final class HealthAnalysisUITests: XCTestCase {
         app.launch()
         app.buttons[title].tap()
         XCTAssertTrue(app.staticTexts["analysis-issue"].waitForExistence(timeout: 5))
+        let updated = app.descendants(matching: .any)["analysis-last-updated"].firstMatch
+        let previous = updated.value as? String
+        XCTAssertNotNil(previous)
+        app.buttons["Refresh"].tap()
+        let refreshed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let current = updated.value as? String else { return false }
+            return current != previous
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 10), .completed)
         app.buttons["Edit"].tap()
         XCTAssertTrue(app.buttons["analysis-inputs"].label.contains("Resting heart rate"))
         XCTAssertTrue(app.buttons["analysis-output"].label.contains("Blood glucose"))

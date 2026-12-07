@@ -994,6 +994,39 @@ struct NumericAnalysisTests {
         #expect(session.savedAnalyses?.last?.lastRun?.result.inputs.first?.id == .log(input.id))
     }
 
+    @Test func manualRefreshUpdatesOnlyTheSelectedQuestionAndRetainsItsLastSuccessOnFailure() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let reader = NumericHistory()
+        var session = open(store, reader: reader)
+        let input = try session.createQuantity(name: "Coffee", unit: "cups", defaultText: "0", effectiveDay: day(0))
+        session.editQuantity(input.id, on: day(0), text: "1")
+        let selected = try session.saveAnalysis(title: "Pulse", configuration: .init(inputs: [.log(input.id)], output: .health("resting")))
+        try session.saveAnalysis(title: "Glucose", configuration: .init(inputs: [.log(input.id)], output: .health("glucose")))
+        await reader.replace([reading(1, value: 60)])
+        await session.refreshSavedAnalysis(selected)
+        let previous = try #require(session.savedAnalyses?.first?.lastRun)
+        #expect(previous.result.coverage?.observations == 1)
+        await reader.replace([])
+        await session.refreshSavedAnalysis(selected)
+        #expect(session.savedAnalyses?.first?.lastRun?.completedAt == previous.completedAt)
+        #expect(session.refreshStatus(for: selected) == .needsRetry)
+        await reader.fail(with: .locked)
+        await session.refreshSavedAnalysis(selected)
+        #expect(session.savedAnalyses?.first?.lastRun?.completedAt == previous.completedAt)
+        #expect(session.savedAnalyses?.last?.lastRun == nil)
+        #expect(await reader.requests == ["resting", "resting", "resting"])
+        let reopened = open(store, reader: reader)
+        #expect(reopened.savedAnalyses?.first?.lastRun?.completedAt == previous.completedAt)
+        #expect(reopened.refreshStatus(for: selected) == .needsRetry)
+        await reader.fail(with: nil)
+        await reader.replace([reading(1, value: 70)])
+        await reopened.refreshSavedAnalysis(selected)
+        #expect(reopened.refreshStatus(for: selected) == .idle)
+        #expect(reopened.savedAnalyses?.first?.lastRun?.completedAt != previous.completedAt)
+    }
+
     private func open(_ store: URL, reader: NumericHistory) -> HealthAnalysisSession {
         HealthAnalysisSession(
             storeURL: store, timeZone: zone, locale: Locale(identifier: "en_US"),

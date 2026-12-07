@@ -302,7 +302,7 @@ public actor HealthHistory {
         let family = scope.allFields
         while let running = inFlight[family] {
             let result = await running.task.value
-            if running.scope == scope { return result }
+            if running.scope == scope && !refresh { return result }
         }
         let previous: Snapshot
         do {

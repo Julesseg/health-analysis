@@ -37,20 +37,20 @@ struct AnalysisResultPage: View {
     }
 
     var body: some View {
+        let savedStatus = isSaved ? editing.map { session.refreshStatus(for: $0.id) } : nil
+        let currentPhase: NumericAnalysisPhase? = if case .updating(let current) = savedStatus { current } else { phase }
         Group {
             if let shown = latest ?? run {
-                AnalysisResultView(result: shown.result, failedUpdate: failedUpdate, phase: phase,
+                AnalysisResultView(result: shown.result, failedUpdate: failedUpdate, phase: currentPhase,
                                    isStale: shown.logRevisions != session.analysisLogRevisions(for: configuration.variables),
-                                   canRun: !isRunning, run: runAgain)
+                                   lastUpdated: isSaved ? shown.completedAt : nil, needsRetry: savedStatus == .needsRetry)
             } else {
                 ContentUnavailableView {
                     Label("No result yet", systemImage: "chart.xyaxis.line")
+                } description: {
+                    if savedStatus == .needsRetry { Text("Couldn’t update this analysis. Tap Refresh to try again.") }
                 } actions: {
-                    if let phase {
-                        AnalysisProgress(phase: phase)
-                    } else {
-                        Button("Analyze", action: runAgain).disabled(isRunning)
-                    }
+                    if let currentPhase { AnalysisProgress(phase: currentPhase) }
                 }
             }
         }
@@ -58,8 +58,11 @@ struct AnalysisResultPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if isSaved, let editing {
+                Button("Refresh") { Task { await session.refreshSavedAnalysis(editing.id) } }
+                    .disabled(currentPhase != nil)
                 NavigationLink("Edit", value: AnalysisRoute.edit(editing.id))
             } else {
+                Button("Run again", action: runAgain).disabled(isRunning)
                 SaveAnalysisButton(session: $session, editing: editing, configuration: configuration,
                                    run: latest ?? run, onSave: onSave)
                     .disabled(isRunning)
@@ -85,19 +88,6 @@ struct AnalysisResultPage: View {
                     updateFailed = true
                 }
                 return
-            }
-            if isSaved, let id = editing?.id {
-                guard let current = session.savedAnalyses?.first(where: { $0.id == id }),
-                      current.configuration == configuration else { return }
-                if update.result.coverage != nil {
-                    do {
-                        try session.saveAnalysis(id: id, title: current.title, configuration: configuration, run: update)
-                        latest = nil
-                    } catch {
-                        updateFailed = true
-                    }
-                    return
-                }
             }
             latest = update
             onRun?(update)

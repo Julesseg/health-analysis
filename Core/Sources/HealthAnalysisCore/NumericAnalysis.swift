@@ -4,11 +4,11 @@ public enum NumericAnalysisPhase: Sendable {
     case reading, calculating
 }
 
-public enum AnalysisConfidence: String, Encodable, Sendable {
+public enum AnalysisConfidence: String, Codable, Sendable {
     case insufficient, low, moderate, high
 }
 
-public struct NumericAnalysisCoverage: Encodable, Sendable {
+public struct NumericAnalysisCoverage: Codable, Sendable {
     public struct Variable: Identifiable, Codable, Sendable {
         public let id: AnalysisVariable.ID
         public let daysMatchingOutput: Int
@@ -24,7 +24,7 @@ public struct NumericAnalysisCoverage: Encodable, Sendable {
     public let daysWithConfirmedDefaults: Int
 }
 
-public struct NumericAnalysisEffect: Identifiable, Sendable {
+public struct NumericAnalysisEffect: Identifiable, Codable, Sendable {
     public struct ID: Hashable, Sendable {
         let input: AnalysisVariable.ID
         let inputCategory: UUID?
@@ -50,8 +50,8 @@ public struct NumericAnalysisEffect: Identifiable, Sendable {
     }
 }
 
-public struct NumericAnalysisChart: Encodable, Sendable {
-    public struct Point: Identifiable, Encodable, Sendable {
+public struct NumericAnalysisChart: Codable, Sendable {
+    public struct Point: Identifiable, Codable, Sendable {
         public let id: Int
         public let input: Double
         public let output: Double
@@ -61,7 +61,7 @@ public struct NumericAnalysisChart: Encodable, Sendable {
     public let fitted: [Point]
 }
 
-public struct AnalysisHealthReport: Identifiable, Sendable {
+public struct AnalysisHealthReport: Identifiable, Codable, Sendable {
     public let id: AnalysisVariable.ID
     public let name: String
     public let measurementCount: Int
@@ -75,8 +75,8 @@ public struct AnalysisHealthReport: Identifiable, Sendable {
     }
 }
 
-public struct NumericAnalysisResult: Sendable {
-    public enum Issue: String, Encodable, Sendable {
+public struct NumericAnalysisResult: Codable, Sendable {
+    public enum Issue: String, Codable, Sendable {
         case invalidSelection, logUnavailable, unsupportedVariables
         case healthReadFailed, insufficientObservations, inadequateVariation, sparseCounts, sparseYesNo, sparseRating
         case binaryUncertaintyUnavailable, ratingUncertaintyUnavailable, ratingContrastOutOfRange, indistinguishableInputs, cancelled

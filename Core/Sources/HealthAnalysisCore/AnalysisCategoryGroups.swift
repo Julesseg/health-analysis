@@ -1,7 +1,7 @@
 import Foundation
 
-public struct AnalysisCategoryGroups: Identifiable, Sendable {
-    public struct Group: Identifiable, Sendable {
+public struct AnalysisCategoryGroups: Identifiable, Codable, Sendable {
+    public struct Group: Identifiable, Codable, Sendable {
         public let option: LogOption
         public let observations: Int
         public var id: UUID { option.id }
@@ -33,7 +33,7 @@ public struct AnalysisCategoryGroups: Identifiable, Sendable {
     }
 }
 
-public struct AnalysisCategoryComparison: Encodable, Sendable {
+public struct AnalysisCategoryComparison: Codable, Sendable {
     public let group: LogOption
     public let reference: LogOption
 }

@@ -26,21 +26,23 @@ struct HealthImportStorage: Sendable {
 
     func save(_ value: some Encodable, category: String, file: String) throws {
         do {
-            let folder = categoryDirectory(category)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let url = folder.appendingPathComponent(file)
-            #if os(iOS)
-            var backupExcludedDirectory = directory
-            var resourceValues = URLResourceValues()
-            resourceValues.isExcludedFromBackup = true
-            try backupExcludedDirectory.setResourceValues(resourceValues)
-            try JSONEncoder().encode(value).write(to: url, options: [.atomic, .completeFileProtection])
-            #else
-            try JSONEncoder().encode(value).write(to: url, options: .atomic)
-            #endif
+            try Self.write(value, to: categoryDirectory(category).appendingPathComponent(file), excludingFromBackup: directory)
         } catch {
             throw HealthReadFailure.storageFailed
         }
+    }
+
+    static func write(_ value: some Encodable, to url: URL, excludingFromBackup directory: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #if os(iOS)
+        var directory = directory
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try directory.setResourceValues(resourceValues)
+        try JSONEncoder().encode(value).write(to: url, options: [.atomic, .completeFileProtection])
+        #else
+        try JSONEncoder().encode(value).write(to: url, options: .atomic)
+        #endif
     }
 
     private func categoryDirectory(_ category: String) -> URL {

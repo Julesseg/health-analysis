@@ -864,6 +864,63 @@ struct NumericAnalysisTests {
         #expect(await reader.requests == ["resting", "resting"])
     }
 
+    @Test func reopensSavedAnalysisWithItsTitleQuestionAndResult() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let reader = NumericHistory()
+        var session = open(store, reader: reader)
+        let input = try session.createQuantity(name: "Caffeine", unit: "mg", defaultText: "0", effectiveDay: day(0))
+        for index in 0..<50 {
+            session.editQuantity(input.id, on: day(index), text: String(index % 5 * 10))
+        }
+        await reader.replace((0..<50).map { reading($0 + 1, value: 55 + Double($0 % 5 * 2)) })
+        let question = AnalysisConfiguration(inputs: [.log(input.id)], output: .health("resting"))
+        #expect(session.defaultAnalysisTitle(for: question) == "Resting heart rate by Caffeine")
+        let run = await session.runAnalysis(question)
+        let id = try session.saveAnalysis(title: "Coffee and my pulse", configuration: question, run: run)
+        session = open(store, reader: reader)
+        let saved = try #require(session.savedAnalyses?.first)
+        #expect(saved.id == id)
+        #expect(saved.title == "Coffee and my pulse")
+        #expect(saved.configuration == question)
+        let restored = try #require(saved.lastRun)
+        #expect(restored.completedAt == run.completedAt)
+        #expect(restored.logRevisions == session.analysisLogRevisions(for: question.inputs.union([question.output])))
+        let effect = try #require(restored.result.effects.first)
+        #expect(abs(effect.estimate - 0.2) < 1e-10)
+        #expect(restored.result.coverage?.observations == 50)
+        #expect(try restored.result.export?.jsonData() == run.result.export?.jsonData())
+        #expect(await reader.requests == ["resting"])
+    }
+
+    @Test func editingASavedAnalysisKeepsItsIdentityAndOnlyItsOwnResult() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let reader = NumericHistory()
+        var session = open(store, reader: reader)
+        let input = try session.createQuantity(name: "Resting heart rate", unit: "count/min", defaultText: "0", effectiveDay: day(0))
+        let original = AnalysisConfiguration(inputs: [.log(input.id)], output: .health("glucose"))
+        let changed = AnalysisConfiguration(inputs: [.health("resting")], output: .health("glucose"))
+        let run = await session.runAnalysis(original)
+        let first = try session.saveAnalysis(title: "First", configuration: original, run: run)
+        let other = try session.saveAnalysis(title: "Second", configuration: original, run: run)
+        try session.saveAnalysis(id: first, title: "Renamed", configuration: original)
+        #expect(session.savedAnalyses?.first?.lastRun?.completedAt == run.completedAt)
+        #expect(throws: SavedAnalysisError.resultMismatch) {
+            try session.saveAnalysis(id: first, title: "Changed", configuration: changed, run: run)
+        }
+        try session.saveAnalysis(id: first, title: "Changed", configuration: changed)
+        session = open(store, reader: reader)
+        #expect(session.savedAnalyses?.map(\.id) == [first, other])
+        let edited = try #require(session.savedAnalyses?.first)
+        #expect(edited.configuration == changed)
+        #expect(edited.title == "Changed")
+        #expect(edited.lastRun == nil)
+        #expect(session.savedAnalyses?.last?.lastRun?.result.inputs.first?.id == .log(input.id))
+    }
+
     private func open(_ store: URL, reader: NumericHistory) -> HealthAnalysisSession {
         HealthAnalysisSession(
             storeURL: store, timeZone: zone, locale: Locale(identifier: "en_US"),

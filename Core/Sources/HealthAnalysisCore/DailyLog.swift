@@ -110,6 +110,7 @@ struct DailyLog: Codable, Sendable {
     var entries: [LogDay: [UUID: Decimal]] = [:]
     var confirmedDays: [LogDay: [UUID: Decimal]]?
     var typed: TypedLog?
+    var analysisRevisions: [UUID: UUID]?
 
     static func open(at url: URL) throws -> Self {
         do {

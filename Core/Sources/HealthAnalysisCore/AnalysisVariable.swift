@@ -14,11 +14,15 @@ public struct AnalysisVariable: Identifiable, Hashable, Sendable {
     public let id: ID
     public let name: String
     public let unit: String?
-    enum Kind { case numeric, count, yesNo }
+    enum Kind: Hashable, Sendable { case numeric, count, yesNo, rating([String]) }
     let kind: Kind
     public var isCount: Bool { kind == .count }
     public var isYesNo: Bool { kind == .yesNo }
-    var supportsAnalysis: Bool { unit != nil || isYesNo }
+    public var ratingLevels: [String]? {
+        if case .rating(let levels) = kind { return levels }
+        return nil
+    }
+    var supportsAnalysis: Bool { unit != nil || isYesNo || ratingLevels != nil }
 
     public init(id: ID, name: String, unit: String? = nil, isCount: Bool = false) {
         self.init(id: id, name: name, unit: unit, kind: isCount ? .count : .numeric)

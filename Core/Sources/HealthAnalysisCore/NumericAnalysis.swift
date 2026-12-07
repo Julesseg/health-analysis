@@ -21,6 +21,7 @@ public struct NumericAnalysisEffect: Identifiable, Sendable {
     public let input: AnalysisVariable
     public let estimate: Double
     public let interval: ClosedRange<Double>
+    public let ratingComparison: ClosedRange<Int>?
     public var id: AnalysisVariable.ID { input.id }
 }
 
@@ -52,7 +53,8 @@ public struct AnalysisHealthReport: Identifiable, Sendable {
 public struct NumericAnalysisResult: Sendable {
     public enum Issue: String, Encodable, Sendable {
         case invalidSelection, logUnavailable, unsupportedVariables
-        case healthReadFailed, insufficientObservations, inadequateVariation, sparseCounts, sparseYesNo, binaryUncertaintyUnavailable, indistinguishableInputs, cancelled
+        case healthReadFailed, insufficientObservations, inadequateVariation, sparseCounts, sparseYesNo, sparseRating
+        case binaryUncertaintyUnavailable, ratingUncertaintyUnavailable, ratingContrastOutOfRange, indistinguishableInputs, cancelled
     }
 
     public let inputs: [AnalysisVariable]
@@ -205,7 +207,8 @@ actor NumericAnalysisWorker {
             .init(timeZone: timeZone.identifier, inputs: inputs.map(NumericAnalysisExport.Variable.init),
                   output: .init(output), rows: rows, coverage: coverage, confidence: confidence, issue: issue,
                   evidence: evidence, estimatesInInputOrder: fit?.effects.map {
-                      .init(slope: $0.estimate, lower95: $0.interval.lowerBound, upper95: $0.interval.upperBound)
+                      .init(slope: $0.estimate, lower95: $0.interval.lowerBound, upper95: $0.interval.upperBound,
+                            ratingComparison: $0.ratingComparison)
                   } ?? [], chart: fit?.chart)
         }
         switch NumericRegression.fit(rows: rows.map(\.inputs), output: rows.map(\.output), days: calendarDays,
@@ -224,7 +227,8 @@ actor NumericAnalysisWorker {
             default: confidence = .low
             }
             let effects = zip(inputs, fit.effects).map { input, effect in
-                NumericAnalysisEffect(input: input, estimate: effect.estimate, interval: effect.interval)
+                NumericAnalysisEffect(input: input, estimate: effect.estimate, interval: effect.interval,
+                                      ratingComparison: effect.ratingComparison)
             }
             let evidence = NumericAnalysisExport.Evidence(
                 singleTransitionVariable: fit.singleTransitionVariable, effectiveDays: fit.effectiveDays, maximumLagDays: fit.dependenceLag, coverageFraction: overlap,
@@ -241,6 +245,10 @@ actor NumericAnalysisWorker {
         var result: [UUID: Series] = [:]
         let quantities = Dictionary(uniqueKeysWithValues: log.quantities.filter { ids.contains($0.id) }.map { ($0.id, $0) })
         let typedVariables = Dictionary(uniqueKeysWithValues: (log.typed?.variables ?? []).filter { ids.contains($0.id) }.map { ($0.id, $0) })
+        let ratingPositions = typedVariables.compactMapValues { variable -> [UUID: Int]? in
+            guard case .rating(let options) = variable.kind else { return nil }
+            return Dictionary(options.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        }
         func add(day: LogDay, id: UUID, value: Double, confirmed: Bool) {
             guard value.isFinite else { return }
             if confirmed, result[id]?.asOutput[day] != nil { return }
@@ -265,6 +273,10 @@ actor NumericAnalysisWorker {
                         add(day: day, id: id, value: yes ? 1 : 0, confirmed: confirmed)
                     case (.count, .count(let count)):
                         add(day: day, id: id, value: Double(count), confirmed: confirmed)
+                    case (.rating, .option(let option)):
+                        if let position = ratingPositions[id]?[option] {
+                            add(day: day, id: id, value: Double(position), confirmed: confirmed)
+                        }
                     default: continue
                     }
                 }

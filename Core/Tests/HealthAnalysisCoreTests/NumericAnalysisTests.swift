@@ -4,6 +4,130 @@ import Testing
 
 @MainActor
 struct NumericAnalysisTests {
+    @Test func comparesOrderedRatingsUsingOnlyTheOrderOfObservedLevels() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let reader = NumericHistory()
+        var session = open(store, reader: reader)
+        let levels = ["Low", "Unused", "Steady", "High", "Unused top"].map { LogOption(label: $0) }
+        let outputLevels = ["Restless", "Okay", "Restful"].map { LogOption(label: $0) }
+        let energy = try session.createLogVariable(name: "Energy", kind: .rating(levels),
+                                                   defaultValue: .option(levels[0].id), startDay: day(0))
+        let sleep = try session.createLogVariable(name: "Sleep quality", kind: .rating(outputLevels), startDay: day(0))
+        let load = try session.createQuantity(name: "Load", unit: "W", defaultText: "0", effectiveDay: day(0))
+        let x = [0, 0, 0, 0, 0, 2, 2, 2, 3, 3]
+        let y = [0, 0, 1, 1, 0, 0, 1, 1, 2, 2]
+        for index in 0...81 {
+            if index < 80 {
+                session.editTypedValue(energy.id, on: day(index), value: .option(levels[x[index % x.count]].id))
+            }
+            session.editTypedValue(sleep.id, on: day(index), value: .option(outputLevels[y[index % y.count]].id))
+            session.editQuantity(load.id, on: day(index), text: String(x[index % x.count] + index / 10 % 3))
+        }
+        session.confirmDay(day(80))
+        session = open(store, reader: reader)
+
+        let result = await session.runNumericAnalysis(inputs: [.log(energy.id)], output: .log(sleep.id))
+        #expect(result.issue == nil)
+        #expect(result.coverage?.observations == 81)
+        #expect(result.coverage?.outputDays == 82)
+        #expect(result.coverage?.daysWithConfirmedDefaults == 1)
+        let effect = try #require(result.effects.first)
+        #expect(effect.input.ratingLevels == levels.map(\.label))
+        #expect(effect.ratingComparison == 0...3)
+        #expect(abs(effect.estimate - 0.445743989604) < 1e-8)
+        #expect(abs(effect.interval.lowerBound - 0.349865217449) < 1e-8)
+        #expect(abs(effect.interval.upperBound - 0.541622761758) < 1e-8)
+        let chart = try #require(result.chart)
+        #expect(Set(chart.observed.map(\.input)) == [0, 2, 3])
+        #expect(Set(chart.observed.map(\.output)) == [0, 1, 2])
+        #expect(chart.fitted.isEmpty)
+        let data = try #require(result.export).jsonData()
+        let exported = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let exportedOutput = exported?["output"] as? [String: Any]
+        let exportedEstimates = exported?["estimatesInInputOrder"] as? [[String: Any]]
+        #expect(exportedOutput?["ratingLevels"] as? [String] == outputLevels.map(\.label))
+        #expect(exportedEstimates?.first?["ratingComparison"] as? [Int] == [0, 3])
+
+        let adjusted = await session.runNumericAnalysis(inputs: [.log(energy.id), .log(load.id)], output: .log(sleep.id))
+        let adjustedRating = try #require(adjusted.effects.first { $0.id == .log(energy.id) })
+        let adjustedLoad = try #require(adjusted.effects.first { $0.id == .log(load.id) })
+        #expect(abs(adjustedRating.estimate - 0.482215503544) < 1e-8)
+        #expect(abs(adjustedRating.interval.lowerBound - 0.276277135569) < 1e-8)
+        #expect(abs(adjustedRating.interval.upperBound - 0.688153871518) < 1e-8)
+        #expect(abs(adjustedLoad.estimate + 0.012041388729) < 1e-8)
+        #expect(abs(adjustedLoad.interval.lowerBound + 0.068811583644) < 1e-8)
+        #expect(abs(adjustedLoad.interval.upperBound - 0.044728806185) < 1e-8)
+
+        let reversed = await session.runNumericAnalysis(inputs: [.log(sleep.id)], output: .log(energy.id))
+        let reversedEffect = try #require(reversed.effects.first)
+        #expect(abs(reversedEffect.estimate - 0.465020576132) < 1e-8)
+    }
+
+    @Test func namesConstantAndSparseRatingHistoriesInEitherRole() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: NumericHistory())
+        let levels = ["Low", "Steady", "High"].map { LogOption(label: $0) }
+        let rating = try session.createLogVariable(name: "Energy", kind: .rating(levels), startDay: day(0))
+        let exposure = try session.createQuantity(name: "Load", unit: "W", defaultText: "0", effectiveDay: day(0))
+        let ratingID = AnalysisVariable.ID.log(rating.id)
+        let exposureID = AnalysisVariable.ID.log(exposure.id)
+        for index in 0..<40 {
+            session.editTypedValue(rating.id, on: day(index), value: .option(levels[1].id))
+            session.editQuantity(exposure.id, on: day(index), text: String(index % 6))
+        }
+        for (input, output) in [(ratingID, exposureID), (exposureID, ratingID)] {
+            let result = await session.runNumericAnalysis(inputs: [input], output: output)
+            #expect(result.issue == .inadequateVariation)
+            #expect(result.limitingVariable?.id == ratingID)
+        }
+        for index in 0..<7 {
+            session.editTypedValue(rating.id, on: day(index * 3), value: .option(levels[index % 2 * 2].id))
+        }
+        for (input, output) in [(ratingID, exposureID), (exposureID, ratingID)] {
+            let result = await session.runNumericAnalysis(inputs: [input], output: output)
+            #expect(result.issue == .sparseRating)
+            #expect(result.limitingVariable?.id == ratingID)
+            #expect(result.effects.isEmpty)
+            #expect(result.confidence == .insufficient)
+        }
+        session.editTypedValue(rating.id, on: day(22), value: .option(levels[2].id))
+        let sufficient = await session.runNumericAnalysis(inputs: [exposureID], output: ratingID)
+        #expect(sufficient.issue == nil)
+        #expect(sufficient.effects.count == 1)
+    }
+
+    @Test func keepsUncertaintyForPerfectTwoLevelRatingsAndRejectsImpossibleChances() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = open(directory.appendingPathComponent("DailyLog.json"), reader: NumericHistory())
+        let levels = ["Low", "Mild", "Strong", "High"].map { LogOption(label: $0) }
+        let rating = try session.createLogVariable(name: "Energy", kind: .rating(levels), startDay: day(0))
+        let second = try session.createLogVariable(name: "Focus", kind: .rating(levels), startDay: day(0))
+        let binary = try session.createLogVariable(name: "Rested", kind: .yesNo, startDay: day(0))
+        for index in 0..<80 {
+            let level = index % 4
+            let endpoint = levels[level < 2 ? 0 : 3].id
+            session.editTypedValue(rating.id, on: day(index), value: .option(endpoint))
+            session.editTypedValue(second.id, on: day(index), value: .option(endpoint))
+            session.editTypedValue(binary.id, on: day(index), value: .yesNo(level >= 2))
+        }
+        let perfect = await session.runNumericAnalysis(inputs: [.log(rating.id)], output: .log(second.id))
+        let effect = try #require(perfect.effects.first)
+        #expect(effect.ratingComparison == 0...3)
+        #expect(abs(effect.estimate - 0.5) < 1e-10)
+        #expect(abs(effect.interval.lowerBound - 0.438040094098) < 1e-8)
+        #expect(abs(effect.interval.upperBound - 0.5) < 1e-10)
+        for index in 0..<80 {
+            session.editTypedValue(rating.id, on: day(index), value: .option(levels[index % 4].id))
+        }
+        let overshooting = await session.runNumericAnalysis(inputs: [.log(rating.id)], output: .log(binary.id))
+        #expect(overshooting.issue == .ratingContrastOutOfRange)
+        #expect(overshooting.effects.isEmpty)
+    }
+
     @Test func alignsRecordedCaffeineWithTheNextDaysRestingHeartRate() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

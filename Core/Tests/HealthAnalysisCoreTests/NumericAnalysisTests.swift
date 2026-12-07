@@ -603,6 +603,11 @@ struct NumericAnalysisTests {
         #expect(noOverlap.issue == .insufficientObservations)
         #expect(noOverlap.coverage?.observations == 31)
         #expect(noOverlap.minimumObservations == 32)
+        let sparseCoverage = try #require(noOverlap.coverage?.variables.first { $0.id == .log(sparse.id) })
+        #expect(sparseCoverage.daysMatchingOutput == 31)
+        let loadCoverage = try #require(noOverlap.coverage?.variables.first { $0.id == .log(load.id) })
+        #expect(loadCoverage.daysMatchingOutput == 104)
+        #expect(loadCoverage.distinctAlignedValues == 8)
     }
 
     @Test func distinguishesAnUncertainEstimateFromAWellSupportedSmallAssociation() async throws {
@@ -615,11 +620,11 @@ struct NumericAnalysisTests {
             session.editQuantity(input.id, on: day(index), text: index.isMultiple(of: 2) ? "-1" : "1")
         }
 
-        func history(withResidual amplitude: Double, blockLength: Int) -> [HealthObservation] {
+        func history(slope: Double = 0.005, withResidual amplitude: Double, blockLength: Int) -> [HealthObservation] {
             (0..<160).map { index in
                 let x = index.isMultiple(of: 2) ? -1.0 : 1.0
                 let block = (index / blockLength).isMultiple(of: 2) ? -1.0 : 1.0
-                return reading(index + 1, value: 60 + x * (0.005 + amplitude * block))
+                return reading(index + 1, value: 60 + x * (slope + amplitude * block))
             }
         }
 
@@ -631,7 +636,11 @@ struct NumericAnalysisTests {
         #expect(abs(wide.interval.upperBound - 0.643167868079) < 1e-10)
         #expect(wide.interval.contains(0))
         #expect(dependent.confidence == .low)
-        #expect((dependent.effectiveDays ?? 160) < 80)
+        let evidence = try #require(dependent.evidence)
+        #expect(evidence.grade(for: .effectiveDays) == .low)
+        #expect(evidence.grade(for: .overlap) == .high)
+        #expect(evidence.grade(for: .confirmedDefaults) == .high)
+        #expect(evidence.grade(for: .intervalWidth) == .low)
 
         await reader.replace(history(withResidual: 0.0001, blockLength: 2))
         let precise = await session.runNumericAnalysis(inputs: [.log(input.id)], output: .health("resting"), refresh: true)
@@ -641,6 +650,19 @@ struct NumericAnalysisTests {
         #expect(abs(narrow.interval.upperBound - 0.00501559292286) < 1e-10)
         #expect(precise.confidence == .high)
         #expect(narrow.interval.upperBound - narrow.interval.lowerBound < wide.interval.upperBound - wide.interval.lowerBound)
+        #expect(narrow.standardizedInterval.lowerBound > 0.99)
+        #expect(!wide.isWellSupportedNearZero(confidence: dependent.confidence))
+
+        for slope in [0.0, 0.05] {
+            await reader.replace(history(slope: slope, withResidual: 1, blockLength: 2))
+            let small = await session.runNumericAnalysis(inputs: [.log(input.id)], output: .health("resting"), refresh: true)
+            let effect = try #require(small.effects.first)
+            #expect(abs(effect.estimate - slope) < 1e-10)
+            #expect(abs(effect.standardizedEstimate - slope / sqrt(1 + slope * slope)) < 1e-10)
+            #expect(effect.interval.contains(0))
+            #expect(small.confidence == .high)
+            #expect(effect.isWellSupportedNearZero(confidence: small.confidence))
+        }
     }
 
     @Test func reportsSparseConstantAndFailedReadsWithoutEstimatingFromStaleHealthRecords() async throws {

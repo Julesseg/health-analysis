@@ -29,6 +29,8 @@ struct AnalysisResultView: View {
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("analysis-conclusion")
+                    Text(effectLabel(effect, output: output))
+                        .accessibilityIdentifier("analysis-effect")
                 }
                 if let issue = result.issue {
                     Text(issueMessage(issue))
@@ -72,6 +74,13 @@ struct AnalysisResultView: View {
                 }
                 LabeledContent("Confidence in estimate", value: result.confidence.label)
                     .accessibilityIdentifier("analysis-confidence")
+                if let variable = result.singleTransitionVariable {
+                    if result.categoryGroups.contains(where: { $0.variable.name == variable }) {
+                        Text("A category comparison for \(variable) separates earlier and later dates. It may reflect other changes over time, so confidence is low.")
+                    } else {
+                        Text("\(variable) changed only once across the aligned dates. The comparison may reflect other changes over time, so confidence is low.")
+                    }
+                }
                 if isStale {
                     Text("Log records changed. Run again to update this result.")
                         .accessibilityIdentifier("analysis-stale")
@@ -92,13 +101,19 @@ struct AnalysisResultView: View {
                                 Text(conclusion(effect, output: output))
                                     .font(.subheadline)
                                     .accessibilityIdentifier("analysis-conclusion")
+                                Text(effectLabel(effect, output: output))
+                                    .accessibilityIdentifier("analysis-effect")
                             }
-                            Text(effectLabel(effect, output: output))
-                                .accessibilityIdentifier("analysis-effect")
                             Text(intervalLabel(effect, output: output))
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                            if effect.interval.contains(0), effect.interval.lowerBound < effect.interval.upperBound {
+                            if result.chart == nil, effect.interval.lowerBound < effect.interval.upperBound {
+                                intervalChart(effect, output: output)
+                            }
+                            if effect.isWellSupportedNearZero(confidence: result.confidence) {
+                                Text("Even the ends of the interval indicate a small difference relative to the variation in this Output.")
+                                    .font(.subheadline)
+                            } else if effect.interval.contains(0), effect.interval.lowerBound < effect.interval.upperBound {
                                 Text("The interval includes zero. The direction of this association is uncertain.")
                                     .font(.subheadline)
                             }
@@ -170,6 +185,11 @@ struct AnalysisResultView: View {
                     LabeledContent("Days with output", value: coverage.outputDays.formatted())
                     LabeledContent("Gap days within usable dates", value: coverage.gapDays.formatted())
                     LabeledContent("Days with confirmed defaults", value: coverage.daysWithConfirmedDefaults.formatted())
+                    if result.issue == .insufficientObservations {
+                        coverageByVariable(coverage)
+                    } else {
+                        DisclosureGroup("Overlap and variation by variable") { coverageByVariable(coverage) }
+                    }
                 } header: {
                     Text("Coverage")
                 } footer: {
@@ -188,18 +208,16 @@ struct AnalysisResultView: View {
                 chartSection(chart, input: effect.input, output: output)
             }
 
-            if let days = result.effectiveDays, let lag = result.dependenceLag {
+            if let evidence = result.evidence {
                 Section("About this confidence") {
-                    LabeledContent("Effective days (estimate)", value: days.formatted())
-                    if let variable = result.singleTransitionVariable {
-                        if result.categoryGroups.contains(where: { $0.variable.name == variable }) {
-                            Text("A category comparison for \(variable) separates earlier and later dates. It may reflect other changes over time, so confidence is low.")
-                        } else {
-                            Text("\(variable) changed only once across the aligned dates. The comparison may reflect other changes over time, so confidence is low.")
-                        }
-                    }
-                    Text("A small or near-zero association can have high confidence when its estimate is precise.")
-                    Text("The grade considers overlap, confirmed defaults, and interval width. Uncertainty accounts for dependence up to \(lag) calendar days.")
+                    evidenceRow("Effective days", value: evidence.effectiveDays.formatted(), grade: evidence.grade(for: .effectiveDays))
+                    evidenceRow("Overlap", value: evidence.coverageFraction.formatted(.percent.precision(.fractionLength(0...1))),
+                                grade: evidence.grade(for: .overlap))
+                    evidenceRow("Aligned days using confirmed defaults", value: evidence.confirmedDefaultFraction.formatted(.percent.precision(.fractionLength(0...1))),
+                                grade: evidence.grade(for: .confirmedDefaults))
+                    evidenceRow("Widest standardized interval half-width", value: number(evidence.maximumStandardizedIntervalHalfWidth),
+                                grade: evidence.grade(for: .intervalWidth))
+                    Text("The lowest grade limits confidence. Overlap compares aligned days with the larger of days with Output and the span of usable dates. Interval widths are scaled to the observed variation. Uncertainty accounts for dependence up to \(evidence.maximumLagDays) calendar days.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -275,56 +293,77 @@ struct AnalysisResultView: View {
     }
 
     private func intervalLabel(_ effect: NumericAnalysisEffect, output: AnalysisVariable) -> LocalizedStringKey {
-        let interval = effect.interval
-        if output.isYesNo || usesRatings || effect.outputCategory != nil || effect.categoryComparison != nil {
-            let scale = displayScale(output, effect: effect)
-            return "Approx. 95% interval: \(number(scale * interval.lowerBound)) to \(number(scale * interval.upperBound)) \(effectUnit(output, effect: effect))"
+        let scale = displayScale(output, effect: effect)
+        let lower = number(scale * effect.interval.lowerBound)
+        let upper = number(scale * effect.interval.upperBound)
+        let unit = effectUnit(output, effect: effect)
+        if let inputUnit = effect.input.unit {
+            return "Approx. 95% interval: \(lower) to \(upper) \(unit) per \(inputUnit)"
         }
-        return "Approx. 95% interval: \(number(interval.lowerBound)) to \(number(interval.upperBound))"
+        return "Approx. 95% interval: \(lower) to \(upper) \(unit)"
     }
 
     private func conclusion(_ effect: NumericAnalysisEffect, output: AnalysisVariable) -> LocalizedStringKey {
-        if effect.categoryComparison != nil || effect.outputCategory != nil {
-            let name = if let category = effect.outputCategory { String(localized: "chance of \(category.label) for \(output.name)") }
-                       else if output.isYesNo { String(localized: "chance of Yes for \(output.name)") }
-                       else if output.ratingLevels != nil { String(localized: "\(output.name) ratings") }
-                       else { output.name }
-            if let comparison = effect.categoryComparison {
-                if effect.interval.lowerBound > 0 { return "Higher \(name) for \(comparison.group.label) versus \(comparison.reference.label)" }
-                if effect.interval.upperBound < 0 { return "Lower \(name) for \(comparison.group.label) versus \(comparison.reference.label)" }
-                return "No clear difference in \(name) for \(comparison.group.label) versus \(comparison.reference.label)"
+        let input = variableLabel(effect.input)
+        let outcome: String
+        if let category = effect.outputCategory { outcome = String(localized: "chance of \(category.label) for \(variableLabel(output))") }
+        else if output.isYesNo { outcome = String(localized: "chance of Yes for \(variableLabel(output))") }
+        else if output.ratingLevels != nil { outcome = String(localized: "\(variableLabel(output)) ratings") }
+        else { outcome = variableLabel(output) }
+
+        let comparison: String
+        if let groups = effect.categoryComparison {
+            comparison = String(localized: "with \(input) recorded as \(groups.group.label) versus \(groups.reference.label)")
+        } else if let (higher, lower) = ratingEndpoints(effect) {
+            comparison = String(localized: "for \(input) rated \(higher) versus \(lower)")
+        } else if effect.input.isYesNo {
+            comparison = String(localized: "on \(input) Yes days versus No days")
+        } else {
+            comparison = String(localized: "with higher \(input)")
+        }
+        if effect.isWellSupportedNearZero(confidence: result.confidence) { return "Small estimated difference in \(outcome) \(comparison)" }
+        if effect.interval.lowerBound > 0 { return "Higher \(outcome) \(comparison)" }
+        if effect.interval.upperBound < 0 { return "Lower \(outcome) \(comparison)" }
+        return "Uncertain difference in \(outcome) \(comparison)"
+    }
+
+    private func coverageByVariable(_ coverage: NumericAnalysisCoverage) -> some View {
+        let variables = result.inputs + (result.output.map { [$0] } ?? [])
+        return ForEach(coverage.variables) { entry in
+            if let variable = variables.first(where: { $0.id == entry.id }) {
+                VStack(alignment: .leading) {
+                    Text(variableLabel(variable)).font(.headline)
+                    if entry.id != result.output?.id {
+                        Text("Available for \(entry.daysMatchingOutput) of \(coverage.outputDays) Output days")
+                    }
+                    Text("Distinct values on aligned days: \(entry.distinctAlignedValues)")
+                }
+                .accessibilityElement(children: .combine)
             }
-            if effect.interval.lowerBound > 0 { return "Higher \(name) with \(effect.input.name)" }
-            if effect.interval.upperBound < 0 { return "Lower \(name) with \(effect.input.name)" }
-            return "No clear difference in \(name) with \(effect.input.name)"
         }
-        if usesRatings {
-            let name = if output.ratingLevels != nil { String(localized: "\(output.name) ratings") }
-                       else if output.isYesNo { String(localized: "chance of Yes for \(output.name)") }
-                       else { output.name }
-            if let (higher, lower) = ratingEndpoints(effect) {
-                let input = variableLabel(effect.input)
-                if effect.interval.lowerBound > 0 { return "Higher \(name) for \(input) rated \(higher) versus \(lower)" }
-                if effect.interval.upperBound < 0 { return "Lower \(name) for \(input) rated \(higher) versus \(lower)" }
-                return "No clear difference in \(name) for \(input) rated \(higher) versus \(lower)"
-            }
-            if output.ratingLevels != nil {
-                if effect.interval.lowerBound > 0 { return "Higher \(name) with \(effect.input.name)" }
-                if effect.interval.upperBound < 0 { return "Lower \(name) with \(effect.input.name)" }
-                return "No clear difference in \(name) with \(effect.input.name)"
-            }
+    }
+
+    private func evidenceRow(_ title: LocalizedStringKey, value: String, grade: AnalysisConfidence) -> some View {
+        LabeledContent(title) { Text("\(value) · \(grade.label)") }
+            .accessibilityElement(children: .combine)
+    }
+
+    private func intervalChart(_ effect: NumericAnalysisEffect, output: AnalysisVariable) -> some View {
+        let scale = displayScale(output, effect: effect)
+        let unit = effectUnit(output, effect: effect)
+        return Chart {
+            RuleMark(x: .value("Zero difference", 0))
+                .lineStyle(StrokeStyle(dash: [3]))
+                .foregroundStyle(.secondary)
+            RuleMark(xStart: .value(unit, scale * effect.interval.lowerBound),
+                     xEnd: .value(unit, scale * effect.interval.upperBound), y: .value("Estimate", 0))
+            PointMark(x: .value(unit, scale * effect.estimate), y: .value("Estimate", 0))
         }
-        if output.isYesNo {
-            if effect.interval.lowerBound > 0 { return "Higher estimated chance of Yes for \(output.name)" }
-            if effect.interval.upperBound < 0 { return "Lower estimated chance of Yes for \(output.name)" }
-            return "No clear difference in the chance of Yes for \(output.name)"
-        }
-        if effect.input.isYesNo {
-            if effect.interval.lowerBound > 0 { return "Higher \(output.name) for \(effect.input.name) Yes versus No" }
-            if effect.interval.upperBound < 0 { return "Lower \(output.name) for \(effect.input.name) Yes versus No" }
-            return "No clear difference in \(output.name) for \(effect.input.name) Yes versus No"
-        }
-        return effect.conclusion
+        .chartYAxis(.hidden)
+        .frame(height: 44)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Estimate and approximate 95% interval")
+        .accessibilityValue(Text("\(Text(effectLabel(effect, output: output))). \(Text(intervalLabel(effect, output: output)))"))
     }
 
     private func chartSection(_ data: NumericAnalysisChart, input: AnalysisVariable, output: AnalysisVariable) -> some View {
@@ -337,18 +376,16 @@ struct AnalysisResultView: View {
         return Section(data.fitted.isEmpty ? "Observed ratings" : "Observed and fitted") {
             let chart = Chart {
                 ForEach(data.observed) { point in
-                    let mark = PointMark(x: .value(inputLabel, point.input), y: .value(outputLabel, point.output))
+                    PointMark(x: .value(inputLabel, point.input), y: .value(outputLabel, point.output))
                         .foregroundStyle(by: .value("Series", "Observed days"))
-                    if inputLevels != nil || outputLevels != nil {
-                        mark.accessibilityLabel("Observed day")
-                            .accessibilityValue("\(inputLabel), \(chartValue(point.input, levels: inputLevels)). \(outputLabel), \(chartValue(point.output, levels: outputLevels)).")
-                    } else {
-                        mark
-                    }
+                        .accessibilityLabel("Observed day")
+                        .accessibilityValue("\(inputLabel), \(chartValue(point.input, levels: inputLevels)). \(outputLabel), \(chartValue(point.output, levels: outputLevels)).")
                 }
                 ForEach(data.fitted) { point in
                     LineMark(x: .value(inputLabel, point.input), y: .value(outputLabel, point.output))
                         .foregroundStyle(by: .value("Series", "Fitted association"))
+                        .accessibilityLabel("Fitted estimate")
+                        .accessibilityValue("\(inputLabel), \(number(point.input)). \(outputLabel), \(number(point.output)).")
                 }
             }
             .chartXAxis {
@@ -396,8 +433,13 @@ struct AnalysisResultView: View {
                 Text("Days with the same values overlap. No line is drawn between rating levels.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-            } else {
-                chart.accessibilityLabel("Observed and fitted association")
+            } else if let effect = result.effects.first {
+                chart
+                    .accessibilityLabel("Observed days and fitted association for \(inputLabel) and \(outputLabel)")
+                    .accessibilityValue(Text("\(Text(effectLabel(effect, output: output))). \(Text(intervalLabel(effect, output: output)))"))
+                    .accessibilityIdentifier("analysis-chart")
+                Text(intervalLabel(effect, output: output))
+                    .font(.footnote)
             }
             if let count = result.coverage?.observations, count > data.observed.count {
                 Text("The chart shows \(data.observed.count) of \(count) observations. The estimate uses all \(count).")
@@ -475,14 +517,6 @@ struct AnalysisResultView: View {
 
     private func number(_ value: Double) -> String {
         value.formatted(.number.locale(locale).precision(.significantDigits(1...4)))
-    }
-}
-
-private extension NumericAnalysisEffect {
-    var conclusion: LocalizedStringKey {
-        if interval.lowerBound > 0 { return "Positive linear association detected" }
-        if interval.upperBound < 0 { return "Negative linear association detected" }
-        return "No clear linear association detected"
     }
 }
 

@@ -313,7 +313,7 @@ enum NumericRegression {
     }
 
     private static func singleTransitionName(_ variable: AnalysisVariable, values: [Double]) -> String? {
-        guard variable.isYesNo || variable.ratingLevels != nil || variable.categoryOptions != nil,
+        guard variable.isClockTime || variable.isYesNo || variable.ratingLevels != nil || variable.categoryOptions != nil,
               changesOnlyOnce(values) else { return nil }
         return variable.name
     }

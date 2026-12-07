@@ -216,8 +216,8 @@ private struct AnalysisVariablePicker: View {
                 }
                 VStack(alignment: .leading) {
                     Text(variable.name)
-                    if let unit = variable.unit {
-                        Text(unit)
+                    if let detail = variable.isClockTime ? String(localized: "Local time") : variable.unit {
+                        Text(detail)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }

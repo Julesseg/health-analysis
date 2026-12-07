@@ -41,19 +41,25 @@ struct NumericAnalysisTests {
         let store = directory.appendingPathComponent("DailyLog.json")
         let losAngeles = try #require(TimeZone(identifier: "America/Los_Angeles"))
         var session = HealthAnalysisSession(storeURL: store, timeZone: losAngeles)
-        let caffeine = try session.createLogVariable(name: "Last caffeine", kind: .time, startDay: day(0))
+        let caffeine = try session.createLogVariable(name: "Last caffeine", kind: .time,
+                                                    defaultValue: .time(LocalTime(hour: 20, minute: 0)!), startDay: day(0))
         let sleep = try session.createLogVariable(name: "Sleep time", kind: .time, startDay: day(0))
         // March 10 skips 02:30, November 3 repeats 01:15 and 01:45 in Los Angeles.
         for (index, input, output) in [(69, 150, 240), (307, 75, 105), (308, 75, 105), (309, 1_320, 1_260)] {
             session.editTypedValue(caffeine.id, on: day(index), value: .time(LocalTime(rawValue: input)!))
             session.editTypedValue(sleep.id, on: day(index), value: .time(LocalTime(rawValue: output)!))
         }
+        for index in 310...311 {
+            session.editTypedValue(sleep.id, on: day(index), value: .time(LocalTime(hour: 22, minute: 0)!))
+        }
+        session.confirmDay(day(310))
         session = HealthAnalysisSession(storeURL: store, timeZone: TimeZone(identifier: "Asia/Tokyo")!)
         let result = await session.runNumericAnalysis(inputs: [.log(caffeine.id)], output: .log(sleep.id))
-        #expect(result.coverage?.outputDays == 4)
-        #expect(result.coverage?.observations == 1)
+        #expect(result.coverage?.outputDays == 6)
+        #expect(result.coverage?.observations == 2)
         #expect(result.coverage?.firstDay == day(308))
-        #expect(result.coverage?.lastDay == day(308))
+        #expect(result.coverage?.lastDay == day(310))
+        #expect(result.coverage?.daysWithConfirmedDefaults == 1)
         #expect(session.typedObservation(for: caffeine.id, on: day(69))?.value.localTime?.rawValue == 150)
     }
 
@@ -106,6 +112,21 @@ struct NumericAnalysisTests {
         let result = await session.runNumericAnalysis(inputs: [.log(caffeine.id)], output: .health("resting"))
         #expect(result.coverage?.observations == 1)
         #expect(result.coverage?.firstDay == day(2))
+
+        // The January 3 Los Angeles entry follows the January 4 Tokyo reading in absolute time.
+        session = HealthAnalysisSession(storeURL: store, timeZone: TimeZone(identifier: "America/Los_Angeles")!)
+        session.editTypedValue(caffeine.id, on: day(2), value: .time(LocalTime(hour: 23, minute: 30)!))
+        let withZones = [(0, 1), (2, 2)].map { startDay, endDay in
+            HealthObservation(variable: "resting", record: UUID(), start: date(startDay, hour: 16),
+                              end: date(endDay, hour: 20), contributor: NumericHistory.source,
+                              value: .quantity(55, unit: "count/min"), timeZoneIdentifier: tokyo.identifier)
+        }
+        await reader.replace(withZones)
+        session = open(store, reader: reader)
+        let mixedZones = await session.runNumericAnalysis(inputs: [.log(caffeine.id)], output: .health("resting"), refresh: true)
+        #expect(mixedZones.coverage?.observations == 1)
+        #expect(mixedZones.coverage?.outputDays == 2)
+        #expect(mixedZones.coverage?.lastDay == day(2))
     }
 
     @Test func declinesAmbiguousHalfDayAndSparseClockComparisons() async throws {
@@ -130,6 +151,12 @@ struct NumericAnalysisTests {
         }
         let sparse = await session.runNumericAnalysis(inputs: [.log(timing.id)], output: .log(load.id))
         #expect(sparse.issue == .sparseClock)
+        for index in 0..<32 {
+            session.editTypedValue(timing.id, on: day(index), value: .time(LocalTime(rawValue: index < 16 ? 30 : 1_410)!))
+        }
+        let separated = await session.runNumericAnalysis(inputs: [.log(timing.id)], output: .log(load.id))
+        #expect(separated.singleTransitionVariable == timing.name)
+        #expect(separated.confidence == .low)
     }
 
     @Test func comparesUnorderedCategoriesWithoutFittingAnOrdinalTrend() async throws {

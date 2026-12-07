@@ -9,6 +9,13 @@ public enum AnalysisConfidence: String, Encodable, Sendable {
 }
 
 public struct NumericAnalysisCoverage: Encodable, Sendable {
+    public struct Variable: Identifiable, Codable, Sendable {
+        public let id: AnalysisVariable.ID
+        public let daysMatchingOutput: Int
+        public let distinctAlignedValues: Int
+    }
+
+    public let variables: [Variable]
     public let firstDay: LogDay?
     public let lastDay: LogDay?
     public let observations: Int
@@ -31,6 +38,16 @@ public struct NumericAnalysisEffect: Identifiable, Sendable {
     public let categoryComparison: AnalysisCategoryComparison?
     public let outputCategory: LogOption?
     public var id: ID { ID(input: input.id, inputCategory: categoryComparison?.group.id, outputCategory: outputCategory?.id) }
+
+    let standardizationScale: Double
+    public var standardizedEstimate: Double { estimate / standardizationScale }
+    public var standardizedInterval: ClosedRange<Double> {
+        (interval.lowerBound / standardizationScale)...(interval.upperBound / standardizationScale)
+    }
+
+    public func isWellSupportedNearZero(confidence: AnalysisConfidence) -> Bool {
+        confidence == .high && standardizedInterval.lowerBound >= -0.25 && standardizedInterval.upperBound <= 0.25
+    }
 }
 
 public struct NumericAnalysisChart: Encodable, Sendable {
@@ -79,7 +96,8 @@ public struct NumericAnalysisResult: Sendable {
     public let export: NumericAnalysisExport?
     public let health: [AnalysisHealthReport]
 
-    public var singleTransitionVariable: String? { export?.evidence?.singleTransitionVariable }
+    public var evidence: NumericAnalysisExport.Evidence? { export?.evidence }
+    public var singleTransitionVariable: String? { evidence?.singleTransitionVariable }
     public let categoryGroups: [AnalysisCategoryGroups]
     public var minimumObservations: Int { NumericRegression.minimumObservations(inputCount: inputs.count, categories: categoryGroups) }
     public var minimumVariationDays: Int { NumericRegression.minimumVariationDays }
@@ -191,13 +209,15 @@ actor NumericAnalysisWorker {
         let outputSeries = series[output.id]?.asOutput ?? [:]
         var rows: [NumericAnalysisExport.Row] = []
         var withDefaults = 0
+        var matchingDays = Array(repeating: 0, count: inputs.count)
         for day in outputSeries.keys.sorted() {
             if Task.isCancelled { return .init(inputs: inputs, output: output, issue: .cancelled) }
             guard let observed = outputSeries[day] else { continue }
             var row: [Double] = []
             var confirmed = observed.confirmedDefault
-            for input in inputs {
-                guard let inputSeries = series[input.id], let value = inputSeries.asInput[observed.behaviorDay] else { break }
+            for (index, input) in inputs.enumerated() {
+                guard let inputSeries = series[input.id], let value = inputSeries.asInput[observed.behaviorDay] else { continue }
+                matchingDays[index] += 1
                 row.append(value)
                 if inputSeries.asOutput[observed.behaviorDay]?.confirmedDefault == true { confirmed = true }
             }
@@ -209,11 +229,17 @@ actor NumericAnalysisWorker {
         let count = rows.count
         let calendarDays = rows.map { $0.outputDay.calendarIndex }
         let span = (calendarDays.last ?? 0) - (calendarDays.first ?? 0) + (count > 0 ? 1 : 0)
+        let outputValues = rows.map(\.output)
+        let variableCoverage = inputs.enumerated().map { index, input in
+            NumericAnalysisCoverage.Variable(id: input.id, daysMatchingOutput: matchingDays[index],
+                                             distinctAlignedValues: Set(rows.lazy.map { $0.inputs[index] }).count)
+        }
         let coverage = NumericAnalysisCoverage(
+            variables: variableCoverage + [.init(id: output.id, daysMatchingOutput: outputSeries.count,
+                                                  distinctAlignedValues: Set(outputValues).count)],
             firstDay: rows.first?.outputDay, lastDay: rows.last?.outputDay, observations: count, outputDays: outputSeries.count,
             gapDays: span - count, daysWithConfirmedDefaults: withDefaults
         )
-        let outputValues = rows.map(\.output)
         var categoryGroups = inputs.enumerated().compactMap { index, variable in
             variable.categoryOptions.map {
                 AnalysisCategoryGroups(variable: variable, options: $0, values: rows.map { $0.inputs[index] }, isInput: true)
@@ -241,21 +267,16 @@ actor NumericAnalysisWorker {
         case .estimated(let fit):
             let overlap = Double(count) / Double(max(span, outputSeries.count))
             let defaultShare = Double(withDefaults) / Double(count)
-            let confidence: AnalysisConfidence
-            switch (fit.singleTransitionVariable, fit.effectiveDays, overlap, defaultShare, fit.relativeHalfWidth) {
-            case (nil, 80..., 0.80..., ...0.10, ...0.25): confidence = .high
-            case (nil, 30..., 0.50..., ...0.30, ...0.50): confidence = .moderate
-            default: confidence = .low
-            }
             let effects = fit.effects.map { effect in
                 NumericAnalysisEffect(input: inputs[effect.inputIndex], estimate: effect.estimate, interval: effect.interval,
                                       ratingComparison: effect.ratingComparison, categoryComparison: effect.categoryComparison,
-                                      outputCategory: effect.outputCategory)
+                                      outputCategory: effect.outputCategory, standardizationScale: effect.standardizationScale)
             }
             let evidence = NumericAnalysisExport.Evidence(
                 singleTransitionVariable: fit.singleTransitionVariable, effectiveDays: fit.effectiveDays, maximumLagDays: fit.dependenceLag, coverageFraction: overlap,
                 confirmedDefaultFraction: defaultShare, maximumStandardizedIntervalHalfWidth: fit.relativeHalfWidth
             )
+            let confidence = evidence.confidence
             return .init(inputs: inputs, output: output, coverage: coverage, effects: effects, confidence: confidence,
                          chart: fit.chart, effectiveDays: fit.effectiveDays, dependenceLag: fit.dependenceLag, health: healthReports,
                          export: export(confidence: confidence, evidence: evidence, fit: fit), categoryGroups: categoryGroups)

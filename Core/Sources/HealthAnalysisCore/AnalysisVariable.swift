@@ -1,7 +1,7 @@
 import Foundation
 
 public struct AnalysisVariable: Identifiable, Hashable, Sendable {
-    public enum ID: Hashable, Sendable {
+    public enum ID: Hashable, Codable, Sendable {
         case health(String)
         case log(UUID)
 

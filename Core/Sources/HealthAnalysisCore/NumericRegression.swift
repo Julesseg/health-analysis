@@ -5,6 +5,7 @@ enum NumericRegression {
         let inputIndex: Int
         let estimate: Double
         let interval: ClosedRange<Double>
+        let standardizationScale: Double
         let ratingComparison: ClosedRange<Int>?
         let categoryComparison: AnalysisCategoryComparison?
         let outputCategory: LogOption?
@@ -240,7 +241,11 @@ enum NumericRegression {
                 let outputDeviation = response.length / sqrt(Double(n))
                 relativeHalfWidth = max(relativeHalfWidth, max(estimate - lower, upper - estimate) / outputDeviation)
             }
+            let isContrast = predictor.comparison != nil || contrast != nil || input.isYesNo
+            let standardizationScale = isContrast ? response.length / sqrt(Double(n)) : scale
+            guard standardizationScale.isFinite, standardizationScale > 0 else { return .unavailable(.inadequateVariation) }
             effects.append(Effect(inputIndex: predictor.inputIndex, estimate: estimate, interval: lower...upper,
+                                  standardizationScale: standardizationScale,
                                   ratingComparison: contrast?.comparison, categoryComparison: predictor.comparison,
                                   outputCategory: outputCategory))
         }

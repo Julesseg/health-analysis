@@ -83,6 +83,10 @@ An 80-day fixture compares 0/16 with 24/40 (−60 percentage points) and checks 
 
 ## Inspecting a result
 
+The result reports the grade for each evidence criterion and the single-transition limitation when it applies. For each Input it counts Output days whose input window has a value, even if a different Input is missing. Distinct values for each variable are counted only on jointly aligned days.
+
+The headline describes a well-supported small difference when confidence is high and the entire approximate 95% interval lies within ±0.25 observed Output standard deviations. This descriptive cutoff concerns the observed variation, not clinical or practical importance. For quantities and counts the standardized effect uses a one-standard-deviation change in the Input. For category, rating and yes/no Inputs it uses the whole named contrast. Output variation uses the response fitted by the method, including ranks or category indicators where applicable. A wide interval crossing zero leaves the direction uncertain. A result without enough data has no estimate or interval. The session fixtures compare a known slope under narrow and dependence-widened intervals, and verify a precise null and a small contrast in a varying Output.
+
 The result names the Inputs and Output even when no estimate is available. If the variables do not share enough days, it gives the minimum required for that selection. If a column lacks variation, it names the limiting variable. When the Inputs are collinear, it explains that the model cannot separate their associations.
 
 Choose **Export analysis data** on the result screen to save or share a JSON file for the displayed run. It contains personal daily values and dates for the selected variables. Exporting a previous or stale result preserves the pairs originally analyzed.

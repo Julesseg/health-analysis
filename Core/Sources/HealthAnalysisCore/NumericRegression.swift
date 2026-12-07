@@ -4,6 +4,7 @@ enum NumericRegression {
     struct Effect {
         let estimate: Double
         let interval: ClosedRange<Double>
+        let ratingComparison: ClosedRange<Int>?
     }
 
     struct Fit {
@@ -28,29 +29,46 @@ enum NumericRegression {
         let n = rows.count
         guard !Task.isCancelled else { return .unavailable(.cancelled) }
         guard n >= minimumObservations(inputCount: inputCount) else { return .unavailable(.insufficientObservations) }
-        guard let response = Centered(output) else { return .unavailable(.inadequateVariation, limitingColumn: inputCount) }
+        let outputRanks = outputVariable.ratingLevels.map { _ in RatingRanks(output) }
+        guard let response = Centered(outputRanks?.values ?? output) else {
+            return .unavailable(.inadequateVariation, limitingColumn: inputCount)
+        }
         if let issue = sparseIssue(for: outputVariable, values: output) {
             return .unavailable(issue, limitingColumn: inputCount)
         }
-        var singleTransition = outputVariable.isYesNo && switchesOnlyOnce(output) ? outputVariable.name : nil
+        var singleTransition = singleTransitionName(outputVariable, values: output)
         var terms: [Centered] = []
+        var inputRanks: [RatingRanks?] = []
         for column in 0..<inputCount {
             let values = rows.map { $0[column] }
-            guard let term = Centered(values) else {
+            let ranks = inputs[column].ratingLevels.map { _ in RatingRanks(values) }
+            guard let term = Centered(ranks?.values ?? values) else {
                 return .unavailable(.inadequateVariation, limitingColumn: column)
             }
             if let issue = sparseIssue(for: inputs[column], values: values) {
                 return .unavailable(issue, limitingColumn: column)
             }
-            if singleTransition == nil, inputs[column].isYesNo, switchesOnlyOnce(values) {
-                singleTransition = inputs[column].name
-            }
+            if singleTransition == nil { singleTransition = singleTransitionName(inputs[column], values: values) }
             terms.append(term)
+            inputRanks.append(ranks)
         }
         guard let design = OrthogonalDesign(columns: terms.map(\.normalized)) else {
             return .unavailable(Task.isCancelled ? .cancelled : .indistinguishableInputs)
         }
         let projections = design.basis.map { dot($0, response.normalized) }
+        let betas = design.inverse.map { dot($0, projections) }
+        let hasRating = outputRanks != nil || inputRanks.contains { $0 != nil }
+        let scoreInterval: ClosedRange<Double>?
+        if inputCount == 1, inputs[0].isYesNo || inputRanks[0]?.groupCount == 2,
+           outputVariable.isYesNo || outputRanks?.groupCount == 2 {
+            let inputHigh = inputRanks[0].map { Double($0.comparison.upperBound) } ?? 1
+            let outputHigh = outputRanks.map { Double($0.comparison.upperBound) } ?? 1
+            let difference = binaryDifferenceInterval(input: rows.map { $0[0] == inputHigh }, output: output.map { $0 == outputHigh })
+            let span = outputRanks?.span ?? 1
+            scoreInterval = (difference.lowerBound * span)...(difference.upperBound * span)
+        } else {
+            scoreInterval = nil
+        }
         var residuals = response.normalized
         for (basis, coefficient) in zip(design.basis, projections) {
             for row in residuals.indices { residuals[row] -= basis[row] * coefficient }
@@ -69,13 +87,28 @@ enum NumericRegression {
             guard !Task.isCancelled else { return .unavailable(.cancelled) }
             let inflation = dot(inverseRow, inverseRow)
             guard inflation <= 1_000 else { return .unavailable(.indistinguishableInputs) }
-            let beta = dot(inverseRow, projections)
-            var scores = Array(repeating: 0.0, count: n)
+            let beta = betas[index]
+            var coefficientWeights = Array(repeating: 0.0, count: n)
             for column in index..<inputCount {
                 let coefficient = inverseRow[column]
-                for row in scores.indices { scores[row] += coefficient * design.basis[column][row] }
+                for row in coefficientWeights.indices { coefficientWeights[row] += coefficient * design.basis[column][row] }
             }
-            for row in scores.indices { scores[row] *= residuals[row] }
+            var scores = coefficientWeights.indices.map { coefficientWeights[$0] * residuals[$0] }
+            // Empirical ranks change when a day's weight changes, even with zero fit residuals.
+            if let outputRanks {
+                outputRanks.addMidrankScores(to: &scores, contributions: coefficientWeights.map { $0 / response.length })
+            }
+            for term in inputRanks.indices {
+                guard let ranks = inputRanks[term] else { continue }
+                let inverseGram = dot(inverseRow, design.inverse[term])
+                ranks.addMidrankScores(to: &scores, contributions: coefficientWeights.indices.map {
+                    (inverseGram * residuals[$0] - coefficientWeights[$0] * betas[term]) / terms[term].length
+                })
+            }
+            let contrast = inputRanks[index]
+            if let contrast {
+                contrast.addContrastScores(to: &scores, beta: beta)
+            }
             let diagonal = dot(scores, scores)
             var variance = diagonal
             var longVariance = diagonal
@@ -96,43 +129,53 @@ enum NumericRegression {
             }
             let halfWidth = 1.96 * sqrt(robustVariance * correction)
             relativeHalfWidth = max(relativeHalfWidth, halfWidth)
-            let scale = response.length / terms[index].length
-            let estimate = beta * scale
+            let scale = response.length / terms[index].length * (contrast?.span ?? 1)
+            var estimate = beta * scale
             let uncertainty = halfWidth * scale
             var lower = estimate - uncertainty
             var upper = estimate + uncertainty
             guard estimate.isFinite, lower.isFinite, upper.isFinite else { return .unavailable(.inadequateVariation) }
-            if outputVariable.isYesNo {
-                if inputCount == 1, inputs[index].isYesNo {
-                    let score = binaryDifferenceInterval(rows: rows, output: output)
-                    lower = max(-1, min(lower, score.lowerBound))
-                    upper = min(1, max(upper, score.upperBound))
-                    relativeHalfWidth = max(relativeHalfWidth, max(estimate - lower, upper - estimate) / scale)
-                } else if lower == upper {
-                    return .unavailable(.binaryUncertaintyUnavailable)
-                }
+            if let scoreInterval {
+                lower = min(lower, scoreInterval.lowerBound)
+                upper = max(upper, scoreInterval.upperBound)
+            } else if hasRating, halfWidth <= roundoffBound {
+                return .unavailable(.ratingUncertaintyUnavailable)
+            } else if outputVariable.isYesNo, lower == upper {
+                return .unavailable(.binaryUncertaintyUnavailable)
             }
-            effects.append(Effect(estimate: estimate, interval: lower...upper))
+            if scoreInterval != nil || (contrast != nil && (outputRanks != nil || outputVariable.isYesNo)) ||
+                (outputRanks != nil && inputs[index].isYesNo) {
+                let limit = scoreInterval == nil ? 1 : outputRanks?.span ?? 1
+                guard abs(estimate) <= limit + roundoffBound else { return .unavailable(.ratingContrastOutOfRange) }
+                estimate = min(limit, max(-limit, estimate))
+                lower = max(-limit, lower)
+                upper = min(limit, upper)
+                relativeHalfWidth = max(relativeHalfWidth, max(estimate - lower, upper - estimate) / scale)
+            }
+            effects.append(Effect(estimate: estimate, interval: lower...upper, ratingComparison: contrast?.comparison))
         }
-        let showChart = inputCount == 1 && !inputs[0].isYesNo && !outputVariable.isYesNo
-        let chart = showChart ? chart(rows: rows, output: output, x: terms[0], y: response, slope: effects[0].estimate) : nil
+        var singleInputChart: NumericAnalysisChart?
+        if inputCount == 1, hasRating || (!inputs[0].isYesNo && !outputVariable.isYesNo) {
+            singleInputChart = chart(rows: rows, output: output, x: terms[0], y: response,
+                                     slope: hasRating ? nil : effects[0].estimate)
+        }
         return .estimated(Fit(effects: effects, singleTransitionVariable: singleTransition, effectiveDays: effectiveDays, dependenceLag: maxLag,
-                              relativeHalfWidth: relativeHalfWidth, chart: chart))
+                              relativeHalfWidth: relativeHalfWidth, chart: singleInputChart))
     }
 
-    private static func binaryDifferenceInterval(rows: [[Double]], output: [Double]) -> ClosedRange<Double> {
+    private static func binaryDifferenceInterval(input: [Bool], output: [Bool]) -> ClosedRange<Double> {
         var yesDays = 0.0
         var yesEvents = 0.0
         var noEvents = 0.0
-        for index in rows.indices {
-            if rows[index][0] == 1 {
+        for (high, event) in zip(input, output) {
+            if high {
                 yesDays += 1
-                yesEvents += output[index]
-            } else {
-                noEvents += output[index]
+                if event { yesEvents += 1 }
+            } else if event {
+                noEvents += 1
             }
         }
-        let noDays = Double(rows.count) - yesDays
+        let noDays = Double(input.count) - yesDays
         func wilson(_ p: Double, days: Double) -> ClosedRange<Double> {
             let z = 1.96
             let correction = z * z / days
@@ -149,16 +192,68 @@ enum NumericRegression {
         return lower...upper
     }
 
-    private static func switchesOnlyOnce(_ values: [Double]) -> Bool {
-        guard let first = values.first, let change = values.firstIndex(where: { $0 != first }) else { return false }
-        return !values[change...].contains(first)
+    private static func singleTransitionName(_ variable: AnalysisVariable, values: [Double]) -> String? {
+        guard variable.isYesNo || variable.ratingLevels != nil, let first = values.first,
+              let change = values.firstIndex(where: { $0 != first }),
+              values[change...].allSatisfy({ $0 == values[change] }) else { return nil }
+        return variable.name
     }
 
     private static func sparseIssue(for variable: AnalysisVariable, values: [Double]) -> NumericAnalysisResult.Issue? {
-        guard variable.isCount || variable.isYesNo else { return nil }
+        guard variable.isCount || variable.isYesNo || variable.ratingLevels != nil else { return nil }
         let frequencies = values.reduce(into: [Double: Int]()) { $0[$1, default: 0] += 1 }
         guard values.count - (frequencies.values.max() ?? 0) < minimumVariationDays else { return nil }
-        return variable.isYesNo ? .sparseYesNo : .sparseCounts
+        if variable.isYesNo { return .sparseYesNo }
+        return variable.isCount ? .sparseCounts : .sparseRating
+    }
+
+    private struct RatingRanks {
+        let values: [Double]
+        let groups: [Int]
+        let comparison: ClosedRange<Int>
+        let span: Double
+        let groupCount: Int
+
+        init(_ levels: [Double]) {
+            let counts = levels.reduce(into: [Double: Int]()) { $0[$1, default: 0] += 1 }
+            let sorted = counts.keys.sorted()
+            let positions = Dictionary(uniqueKeysWithValues: sorted.enumerated().map { ($0.element, $0.offset) })
+            groups = levels.map { positions[$0]! }
+            var below = 0.0
+            let midranks = sorted.map { level in
+                let count = Double(counts[level]!)
+                let rank = (below + 0.5 * count) / Double(levels.count)
+                below += count
+                return rank
+            }
+            values = groups.map { midranks[$0] }
+            comparison = Int(sorted[0])...Int(sorted[sorted.count - 1])
+            span = midranks[midranks.count - 1] - midranks[0]
+            groupCount = sorted.count
+        }
+
+        func addMidrankScores(to scores: inout [Double], contributions: [Double]) {
+            var sums = Array(repeating: 0.0, count: groupCount)
+            for row in groups.indices { sums[groups[row]] += contributions[row] }
+            var above = 0.0
+            for group in sums.indices.reversed() {
+                let tied = sums[group]
+                sums[group] = above + 0.5 * tied
+                above += tied
+            }
+            let n = Double(groups.count)
+            let mean = groups.reduce(0.0) { $0 + sums[$1] } / n
+            for row in groups.indices { scores[row] += (sums[groups[row]] - mean) / n }
+        }
+
+        func addContrastScores(to scores: inout [Double], beta: Double) {
+            let scale = beta / (Double(groups.count) * span)
+            for row in groups.indices {
+                let position = groups[row]
+                let spanContribution = position == 0 || position == groupCount - 1 ? 0.5 : 1.0
+                scores[row] += scale * (spanContribution - span)
+            }
+        }
     }
 
     private struct Centered {
@@ -222,7 +317,7 @@ enum NumericRegression {
     }
 
     private static func chart(
-        rows: [[Double]], output: [Double], x: Centered, y: Centered, slope: Double
+        rows: [[Double]], output: [Double], x: Centered, y: Centered, slope: Double?
     ) -> NumericAnalysisChart? {
         let ordered = rows.indices.sorted { lhs, rhs in
             rows[lhs][0] == rows[rhs][0] ? lhs < rhs : rows[lhs][0] < rows[rhs][0]
@@ -232,6 +327,7 @@ enum NumericRegression {
             let index = ordered[sample * (ordered.count - 1) / (sampleCount - 1)]
             return NumericAnalysisChart.Point(id: index, input: rows[index][0], output: output[index])
         }
+        guard let slope else { return NumericAnalysisChart(observed: observed, fitted: []) }
         guard let min = observed.first?.input, let max = observed.last?.input else { return nil }
         let fitted = [min, max].enumerated().map { index, value in
             NumericAnalysisChart.Point(id: index, input: value, output: y.mean + slope * (value - x.mean))

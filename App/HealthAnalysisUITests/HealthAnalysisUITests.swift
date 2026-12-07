@@ -366,6 +366,55 @@ final class HealthAnalysisUITests: XCTestCase {
     }
 
     @MainActor
+    func testComparesOrderedRatingsAndExplainsSparseVariation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "40000"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "adjusted"
+        app.launch()
+
+        app.buttons["New Analysis"].tap()
+        let inputs = app.buttons["analysis-inputs"]
+        let output = app.buttons["analysis-output"]
+        let analyze = app.buttons["Analyze"]
+        selectLogVariable("Daily energy", from: inputs, in: app)
+        app.navigationBars.buttons["Close"].tap()
+        app.navigationBars.buttons["Done"].tap()
+        selectLogVariable("Daily recovery", from: output, in: app)
+        analyze.tap()
+
+        let effect = app.staticTexts["analysis-effect"]
+        XCTAssertTrue(effect.waitForExistence(timeout: 5))
+        XCTAssertTrue(effect.label.contains("percentile points for High versus Low"))
+        let conclusion = app.staticTexts["analysis-conclusion"]
+        XCTAssertTrue(conclusion.isHittable)
+        XCTAssertEqual(conclusion.label, "Higher Daily recovery ratings for Daily energy rated High versus Low")
+        let interval = app.staticTexts.containing(NSPredicate(
+            format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Approx. 95% interval", "percentile points"
+        )).firstMatch
+        XCTAssertTrue(interval.exists)
+        capture("Ordered Rating Result", app)
+
+        let chart = app.descendants(matching: .any).matching(identifier: "analysis-chart").firstMatch
+        for _ in 0..<4 where !chart.isHittable { app.swipeUp() }
+        XCTAssertTrue(chart.isHittable, app.debugDescription)
+        XCTAssertEqual(chart.label, "Observed ratings for Daily energy and Daily recovery")
+        XCTAssertEqual(chart.value as? String, "Daily energy levels, Low, Steady, and High. Daily recovery levels, Rough, Fair, and Restored.")
+        capture("Ordered Rating Chart", app)
+
+        app.navigationBars["Analysis Result"].buttons.firstMatch.tap()
+        selectLogVariable("Mood stability", from: output, in: app)
+        analyze.tap()
+        let issue = app.staticTexts["analysis-issue"]
+        XCTAssertTrue(issue.waitForExistence(timeout: 5))
+        XCTAssertEqual(issue.label, "Too little rating variation in Mood stability.")
+        XCTAssertFalse(effect.exists)
+        capture("Sparse Rating Result", app)
+    }
+
+    @MainActor
     private func selectLogVariable(_ name: String, from picker: XCUIElement, in app: XCUIApplication) {
         let search = app.searchFields.firstMatch
         picker.tap()

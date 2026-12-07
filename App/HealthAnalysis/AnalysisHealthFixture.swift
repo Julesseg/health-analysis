@@ -115,6 +115,13 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         } : []
         let walk = adjusted ? try? session.createLogVariable(name: "Evening walk", kind: .yesNo, startDay: firstDay) : nil
         let rested = adjusted ? try? session.createLogVariable(name: "Rested", kind: .yesNo, startDay: firstDay) : nil
+        let energyLevels = ["Low", "Steady", "High"].map { LogOption(label: $0) }
+        let recoveryLevels = ["Rough", "Fair", "Restored"].map { LogOption(label: $0) }
+        let energy = adjusted ? try? session.createLogVariable(name: "Daily energy", kind: .rating(energyLevels), startDay: firstDay) : nil
+        let recovery = adjusted ? try? session.createLogVariable(name: "Daily recovery", kind: .rating(recoveryLevels), startDay: firstDay) : nil
+        let mood = adjusted ? try? session.createLogVariable(name: "Mood stability", kind: .rating(energyLevels), startDay: firstDay) : nil
+        let energyPattern = [0, 0, 0, 0, 0, 1, 1, 1, 2, 2]
+        let recoveryPattern = [0, 0, 1, 1, 0, 0, 1, 1, 2, 2]
         for index in 0..<Self.numericDays(for: count) {
             guard let date = calendar.date(byAdding: .day, value: index, to: first) else { continue }
             let day = LogDay(date, timeZone: calendar.timeZone)
@@ -127,6 +134,11 @@ actor AnalysisHealthFixture: HealthHistoryReader {
                 let walked = !index.isMultiple(of: 2)
                 session.editTypedValue(walk.id, on: day, value: .yesNo(walked))
                 session.editTypedValue(rested.id, on: day, value: .yesNo(walked ? index % 8 != 1 : index % 8 == 2))
+            }
+            if let energy, let recovery, let mood {
+                session.editTypedValue(energy.id, on: day, value: .option(energyLevels[energyPattern[index % 10]].id))
+                session.editTypedValue(recovery.id, on: day, value: .option(recoveryLevels[recoveryPattern[index % 10]].id))
+                session.editTypedValue(mood.id, on: day, value: .option(energyLevels[index < 3 ? 0 : 1].id))
             }
             for (id, value) in zip(countIDs, [effort, index < 3 ? 1 : 0]) {
                 session.editCount(id, on: day, text: String(value))

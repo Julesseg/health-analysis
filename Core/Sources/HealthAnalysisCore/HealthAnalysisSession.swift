@@ -476,10 +476,16 @@ extension HealthAnalysisSession {
     public var customAnalysisVariables: [AnalysisVariable] {
         quantities.map { AnalysisVariable(id: .log($0.id), name: $0.name, unit: $0.unit) }
             + logVariables.map { variable in
-                if case .count(let unit) = variable.kind {
-                    return AnalysisVariable(id: .log(variable.id), name: variable.name, unit: unit ?? "count", isCount: true)
+                switch variable.kind {
+                case .count(let unit):
+                    AnalysisVariable(id: .log(variable.id), name: variable.name, unit: unit ?? "count", isCount: true)
+                case .rating(let options):
+                    AnalysisVariable(id: .log(variable.id), name: variable.name, kind: .rating(options.map(\.label)))
+                case .yesNo:
+                    AnalysisVariable(id: .log(variable.id), name: variable.name, kind: .yesNo)
+                case .category, .time:
+                    AnalysisVariable(id: .log(variable.id), name: variable.name)
                 }
-                return AnalysisVariable(id: .log(variable.id), name: variable.name, kind: variable.kind == .yesNo ? .yesNo : .numeric)
             }
     }
 }

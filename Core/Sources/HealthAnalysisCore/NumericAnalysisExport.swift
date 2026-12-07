@@ -5,12 +5,14 @@ public struct NumericAnalysisExport: Encodable, Sendable {
         let name: String
         let unit: String?
         let isYesNo: Bool?
+        let ratingLevels: [String]?
         let source: String
 
         init(_ variable: AnalysisVariable) {
             name = variable.name
             unit = variable.unit
             isYesNo = variable.isYesNo ? true : nil
+            ratingLevels = variable.ratingLevels
             switch variable.id {
             case .health: source = "Apple Health"
             case .log: source = "Daily Log"
@@ -30,6 +32,7 @@ public struct NumericAnalysisExport: Encodable, Sendable {
         let slope: Double
         let lower95: Double
         let upper95: Double
+        let ratingComparison: ClosedRange<Int>?
     }
 
     struct Evidence: Encodable {

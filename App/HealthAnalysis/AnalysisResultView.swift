@@ -94,12 +94,13 @@ struct AnalysisResultView: View {
                     }
                 }
                 if isStale {
-                    Text(lastUpdated == nil ? "Log records changed. Run again to update this result."
+                    Text(lastUpdated == nil || failedUpdate != nil ? "Log records changed. Run again to update this result."
                                             : "Log records changed. Tap Refresh to update this result.")
                         .accessibilityIdentifier("analysis-stale")
                 }
                 if failedUpdate != nil {
-                    Text("Couldn’t update Apple Health. Showing the previous result.")
+                    Text(failedUpdate?.isEmpty == true ? "Couldn’t update this analysis. Showing the previous result."
+                         : "Couldn’t update Apple Health. Showing the previous result.")
                 }
             }
 

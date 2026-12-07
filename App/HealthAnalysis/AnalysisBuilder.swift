@@ -18,7 +18,7 @@ struct AnalysisBuilder: View {
     @State private var phase: NumericAnalysisPhase?
     @State private var isRunning = false
     @State private var showingResult = false
-    @State private var result: AnalysisRun?
+    @State private var result: AnalysisPreview?
 
     init(session: Binding<HealthAnalysisSession>, editing: SavedAnalysis? = nil, onSave: @escaping (UUID) -> Void) {
         _session = session
@@ -75,13 +75,13 @@ struct AnalysisBuilder: View {
         .toolbar {
             if let configuration {
                 SaveAnalysisButton(session: $session, editing: editing, configuration: configuration,
-                                   run: result, onSave: onSave)
+                                   preview: result, onSave: onSave)
                     .disabled(!canRun)
             }
         }
         .navigationDestination(isPresented: $showingResult) {
             if let result, let configuration {
-                AnalysisResultPage(session: $session, configuration: configuration, run: result,
+                AnalysisResultPage(session: $session, configuration: configuration, preview: result,
                                    editing: editing, onRun: { self.result = $0 }, onSave: onSave)
             }
         }
@@ -134,10 +134,12 @@ struct AnalysisBuilder: View {
     private func run() {
         guard canRun, let configuration else { return }
         let snapshot = session
-        let refresh = result != nil
+        let previous = result?.run ?? (editing?.configuration == configuration ? editing?.lastRun : nil)
+        let refresh = previous != nil
         isRunning = true
         Task {
-            result = await snapshot.runAnalysis(configuration, refresh: refresh) { phase = $0 }
+            let attempt = await snapshot.runAnalysis(configuration, refresh: refresh) { phase = $0 }
+            result = AnalysisPreview(attempt, previous: previous)
             phase = nil
             isRunning = false
             showingResult = true

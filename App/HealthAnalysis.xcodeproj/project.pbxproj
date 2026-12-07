@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		1A0000000000000000000012 /* HealthAnalysisCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1A0000000000000000000011 /* HealthAnalysisCore */; };
+		1A0000000000000000000030 /* AnalysisHealthFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000031 /* AnalysisHealthFixture.swift */; };
+		1A0000000000000000000032 /* HealthAnalysisCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1A0000000000000000000011 /* HealthAnalysisCore */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -23,6 +25,7 @@
 /* Begin PBXFileReference section */
 		1A0000000000000000000006 /* HealthAnalysis.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HealthAnalysis.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		1A0000000000000000000021 /* HealthAnalysisUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HealthAnalysisUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		1A0000000000000000000031 /* AnalysisHealthFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthAnalysis/AnalysisHealthFixture.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -51,6 +54,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				1A0000000000000000000032 /* HealthAnalysisCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -119,6 +123,7 @@
 			);
 			name = HealthAnalysisUITests;
 			packageProductDependencies = (
+				1A0000000000000000000011 /* HealthAnalysisCore */,
 			);
 			productName = HealthAnalysisUITests;
 			productReference = 1A0000000000000000000021 /* HealthAnalysisUITests.xctest */;
@@ -196,6 +201,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				1A0000000000000000000030 /* AnalysisHealthFixture.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -13,7 +13,7 @@ public struct HealthAnalysisSession {
     private struct Draft {
         enum Content {
             case text(String)
-            case value(LogValue?)
+            case value(LogValue?, eventZone: TimeZone?)
         }
 
         let content: Content
@@ -25,7 +25,7 @@ public struct HealthAnalysisSession {
         }
 
         var value: LogValue? {
-            if case .value(let value) = content { return value }
+            if case .value(let value, _) = content { return value }
             return nil
         }
     }
@@ -67,7 +67,6 @@ public struct HealthAnalysisSession {
         logDay = LogDay(today, timeZone: timeZone)
         quantityFormat = QuantityNumberFormat(locale: locale)
         log = try? DailyLog.open(at: storeURL)
-        retryOpeningSavedAnalyses()
     }
 
     public mutating func retryOpeningLog() {
@@ -262,14 +261,14 @@ public struct HealthAnalysisSession {
         )
     }
 
-    public mutating func confirmDay(_ day: LogDay) {
+    public mutating func confirmDay(_ day: LogDay, eventTimeZone: TimeZone? = nil) {
         guard var updated = log, let review = pendingDayReview(on: day), !review.hasUnresolvedDraft else { return }
         var reviews = updated.confirmedDays ?? [:]
         reviews[day, default: [:]].merge(review.assumedValues) { existing, _ in existing }
         updated.confirmedDays = reviews
         if !review.typedDefaults.isEmpty {
             for (id, value) in review.typedDefaults where value.localTime != nil {
-                updated.typed?.recordClockZone(analysisTimeZone, for: id, on: day)
+                updated.typed?.recordClockZone(eventTimeZone ?? currentEventZone(on: day), for: id, on: day)
             }
             updated.typed?.confirmedDefaults[day, default: [:]].merge(review.typedDefaults) { existing, _ in existing }
         }
@@ -412,25 +411,31 @@ extension HealthAnalysisSession {
         saveTypedEdit(.count(count), for: key, draft: .text(text))
     }
 
-    public mutating func editTypedValue(_ id: UUID, on day: LogDay, value: LogValue) {
+    private func currentEventZone(on day: LogDay) -> TimeZone? {
+        let zone = TimeZone(identifier: analysisTimeZone.identifier) ?? analysisTimeZone
+        return day == LogDay(.now, timeZone: zone) ? zone : nil
+    }
+
+    public mutating func editTypedValue(_ id: UUID, on day: LogDay, value: LogValue, eventTimeZone: TimeZone? = nil) {
         guard let variable = logVariables.first(where: { $0.id == id }), day >= variable.startDay,
               variable.kind.accepts(value) else { return }
         let key = FieldKey(day: day, variableID: id)
-        saveTypedEdit(value, for: key, draft: .value(value))
+        let zone = value.localTime == nil ? nil : eventTimeZone ?? currentEventZone(on: day)
+        saveTypedEdit(value, for: key, draft: .value(value, eventZone: zone))
     }
 
     public mutating func clearLogTime(_ id: UUID, on day: LogDay) {
         guard let variable = logVariables.first(where: { $0.id == id }), day >= variable.startDay,
               variable.kind == .time else { return }
-        saveTypedEdit(nil, for: FieldKey(day: day, variableID: id), draft: .value(nil))
+        saveTypedEdit(nil, for: FieldKey(day: day, variableID: id), draft: .value(nil, eventZone: nil))
     }
 
     public mutating func retryTypedEdit(_ id: UUID, on day: LogDay) {
         guard let draft = drafts[FieldKey(day: day, variableID: id)], draft.feedback == .saveFailed else { return }
         switch draft.content {
         case .text(let text): editCount(id, on: day, text: text)
-        case .value(let value?): editTypedValue(id, on: day, value: value)
-        case .value(nil): clearLogTime(id, on: day)
+        case .value(let value?, let zone): editTypedValue(id, on: day, value: value, eventTimeZone: zone)
+        case .value(nil, _): clearLogTime(id, on: day)
         }
     }
 
@@ -438,9 +443,13 @@ extension HealthAnalysisSession {
         guard var updated = log, var typed = updated.typed else { return }
         do {
             let previous = typed.observation(for: key.variableID, on: key.day)?.value
-            if typed.entries[key.day]?[key.variableID] != value {
-                if value?.localTime != nil, typed.clockZones?[key.day]?[key.variableID] == nil {
-                    typed.recordClockZone(analysisTimeZone, for: key.variableID, on: key.day)
+            var newZone: TimeZone?
+            if case .value(_, let zone) = draft, value?.localTime != nil, typed.clockZones?[key.day]?[key.variableID] == nil {
+                newZone = zone
+            }
+            if typed.entries[key.day]?[key.variableID] != value || newZone != nil {
+                if let newZone {
+                    typed.recordClockZone(newZone, for: key.variableID, on: key.day)
                 } else if previous?.localTime != nil, value == nil {
                     typed.recordClockZone(nil, for: key.variableID, on: key.day)
                 }
@@ -486,6 +495,7 @@ extension HealthAnalysisSession {
     ) async throws -> PreparedHealthHistory.Status {
         guard let healthImport else { throw HealthReadFailure.unavailable }
         let fields = Set(healthImport.catalog.filter { $0.sampleType == category }.map { AnalysisVariable.ID.health($0.identifier) })
+        await openSavedAnalyses()
         let affected = (savedAnalyses ?? []).filter { !$0.configuration.variables.isDisjoint(with: fields) }
         let token = affected.isEmpty ? nil : savedStore.begin(affected, day: nil)
         defer { if let token { savedStore.finish(affected.map(\.id), token: token) } }
@@ -576,8 +586,9 @@ extension HealthAnalysisSession {
 }
 
 extension HealthAnalysisSession {
-    public func retryOpeningSavedAnalyses() {
-        savedStore.open()
+    @MainActor
+    public func openSavedAnalyses() async {
+        await savedStore.open()
     }
 
     public func defaultAnalysisTitle(for configuration: AnalysisConfiguration) -> String {
@@ -598,48 +609,58 @@ extension HealthAnalysisSession {
         return AnalysisRun(result: result, completedAt: .now, logRevisions: revisions)
     }
 
+    @MainActor
     @discardableResult
     public func saveAnalysis(
-        id: UUID? = nil, title: String, configuration: AnalysisConfiguration, run: AnalysisRun? = nil
-    ) throws -> UUID {
-        guard var analyses = savedAnalyses else { throw CocoaError(.fileReadUnknown) }
+        id: UUID? = nil, title: String, configuration: AnalysisConfiguration, run: AnalysisRun? = nil,
+        failedAttemptAt: Date? = nil
+    ) async throws -> UUID {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { throw SavedAnalysisError.missingTitle }
-        let index = analyses.firstIndex { $0.id == id }
-        if id != nil && index == nil { throw SavedAnalysisError.missingAnalysis }
-        let previous = index.map { analyses[$0] }
-        if previous?.configuration != configuration {
-            let ids = Set((customAnalysisVariables + healthAnalysisVariables).map(\.id))
-            guard !configuration.inputs.isEmpty, !configuration.inputs.contains(configuration.output),
-                  configuration.variables.isSubset(of: ids) else { throw SavedAnalysisError.invalidConfiguration }
-        }
-        var lastRun = previous?.configuration == configuration ? previous?.lastRun : nil
         if let run {
             guard Set(run.result.inputs.map(\.id)) == configuration.inputs,
                   run.result.output?.id == configuration.output else { throw SavedAnalysisError.resultMismatch }
-            if run.result.coverage != nil, run.result.issue != .cancelled, run.completedAt >= (lastRun?.completedAt ?? .distantPast) {
+        }
+        await openSavedAnalyses()
+        let savedID = id ?? UUID()
+        try await savedStore.save(id: savedID) { previous in
+            if id != nil && previous == nil { throw SavedAnalysisError.missingAnalysis }
+            let changed = previous?.configuration != configuration
+            if changed {
+                let ids = Set((customAnalysisVariables + healthAnalysisVariables).map(\.id))
+                guard !configuration.inputs.isEmpty, !configuration.inputs.contains(configuration.output),
+                      configuration.variables.isSubset(of: ids) else { throw SavedAnalysisError.invalidConfiguration }
+            }
+            var lastRun = changed ? nil : previous?.lastRun
+            if let run, run.canReplaceResult, run.completedAt >= (lastRun?.completedAt ?? .distantPast) {
                 lastRun = run
             }
+            let failure = failedAttemptAt ?? run.flatMap { $0.canReplaceResult ? nil : $0.completedAt }
+            let retry: Bool?
+            if let failure, failure >= (lastRun?.completedAt ?? .distantPast) {
+                retry = true
+            } else if changed || previous?.lastRun?.completedAt != lastRun?.completedAt {
+                retry = false
+            } else {
+                retry = nil
+            }
+            return (SavedAnalysis(id: savedID, title: title, configuration: configuration, lastRun: lastRun), retry)
         }
-        let analysis = SavedAnalysis(id: id ?? UUID(), title: title, configuration: configuration, lastRun: lastRun)
-        if let index { analyses[index] = analysis } else { analyses.append(analysis) }
-        try savedStore.write(analyses)
-        if previous?.configuration != configuration || previous?.lastRun?.completedAt != lastRun?.completedAt {
-            savedStore.clearRetry(analysis.id)
-        }
-        return analysis.id
+        return savedID
     }
 
     public func refreshStatus(for id: UUID) -> SavedAnalysisRefreshStatus { savedStore.status(for: id) }
 
     @MainActor
     public func refreshSavedAnalysis(_ id: UUID) async {
+        await openSavedAnalyses()
         guard let analysis = savedAnalyses?.first(where: { $0.id == id }) else { return }
         await refresh([analysis], now: .now)
     }
 
     @MainActor
     public func refreshSavedAnalysesIfNeeded(now: Date = .now) async {
+        await openSavedAnalyses()
         let day = LogDay(now, timeZone: analysisTimeZone)
         guard let analyses = savedAnalyses else { return }
         await refresh(analyses, now: now, day: day)
@@ -664,11 +685,10 @@ extension HealthAnalysisSession {
             savedStore.calculating(analysis.id, token: token)
             let question = analysis.configuration
             let selected = health.filter { question.variables.contains($0.id) }
-            guard !selected.contains(where: { $0.status == .empty && !$0.measurements.isEmpty }) else { continue }
             let result = await calculate(inputs: question.inputs, output: question.output, progress: { _ in }) { selected }
             guard !Task.isCancelled else { return }
-            if result.coverage != nil, result.issue != .cancelled {
-                let update = AnalysisRun(result: result, completedAt: .now, logRevisions: analysisLogRevisions(for: question.variables))
+            let update = AnalysisRun(result: result, completedAt: .now, logRevisions: analysisLogRevisions(for: question.variables))
+            if update.canReplaceResult {
                 try? await savedStore.commit(update, to: analysis.id, token: token)
             }
         }
@@ -698,7 +718,7 @@ extension HealthAnalysisSession {
         guard !candidates.isEmpty, !Task.isCancelled else { return report }
         progress(.validating(0, candidates.count))
         let selection = Set(candidates.flatMap { $0.configuration.variables })
-        let histories = await healthImport?.prepare(selection, refresh: false, now: now) ?? []
+        let histories = await healthImport?.prepare(selection, refresh: true, now: now) ?? []
         report.unavailableCategories = unavailable.union(histories.filter { $0.failure != nil }.map(\.variable.sampleType)).count
         return await numericAnalysis.validate(candidates, variables: variables, log: log, health: histories,
                                               timeZone: calendar.timeZone, report: report, progress: progress)

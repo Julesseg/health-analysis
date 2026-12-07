@@ -7,7 +7,8 @@ struct DiscoveryTests {
     @Test func boundsLargeHistorySearchAndAllowsLogEditsDuringValidation() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let reader = DiscoveryHistory(signal: .planted, readingsPerDay: 160)
+        var loadingFullHistory = false
+        let reader = DiscoveryHistory(signal: .planted, readingsPerDay: 160) { loadingFullHistory = true }
         let store = directory.appendingPathComponent("DailyLog.json")
         var session = reader.open(store, variables: 16)
         let day = LogDay(reader.now, timeZone: .gmt)
@@ -19,7 +20,7 @@ struct DiscoveryTests {
         let discovery = Task {
             defer { finished = true }
             return await snapshot.discover(now: reader.now) { phase in
-                if case .validating(0, _) = phase { validating = true }
+                if case let .validating(done, total) = phase { validating = done < total }
             }
         }
         var largestWakeDelay = Duration.zero
@@ -28,7 +29,7 @@ struct DiscoveryTests {
             let wake = ContinuousClock.now + .milliseconds(10)
             try await Task.sleep(until: wake, clock: .continuous)
             largestWakeDelay = max(largestWakeDelay, wake.duration(to: .now))
-            if validating && !finished && logLatency == nil {
+            if validating && loadingFullHistory && !finished && logLatency == nil {
                 let edit = ContinuousClock.now
                 session.selectTab(.log, today: reader.now, timeZone: .gmt)
                 session.editQuantity(field.id, on: day, text: "12")
@@ -38,6 +39,7 @@ struct DiscoveryTests {
         }
         let report = await discovery.value
         let latency = try #require(logLatency)
+        #expect(reader.open(store, variables: 16).recordedQuantity(field.id, on: day) == 12)
         let signal = AnalysisConfiguration(inputs: [.health("0")], output: .health("1"))
         let suggestion = try #require(report.suggestions.first { $0.configuration == signal })
         #expect(suggestion.run.result.confidence == .high)
@@ -77,10 +79,43 @@ struct DiscoveryTests {
         #expect(!broad.suggestions.contains { $0.configuration == signal })
         #expect(await reader.fullReads.filter { $0 == "1" }.count == 2)
     }
+
+    @Test func measuresSelectionAcrossRepeatedDependentNullAndPlantedFamilies() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = AnalysisConfiguration(inputs: [.health("0")], output: .health("1"))
+        var nullFamiliesSelected = 0
+        var nullFits = 0
+        var plantedSelected = 0
+        var borderlineSelected = 0
+        for seed in 1...6 {
+            for signal in [DiscoveryHistory.Signal.null, .planted, .borderline] {
+                let reader = DiscoveryHistory(signal: signal, dependentSeed: seed)
+                let session = reader.open(directory.appendingPathComponent("\(seed)-\(signal).json"), variables: 8)
+                let report = await session.discover(now: reader.now)
+                let selected = report.suggestions.contains { $0.configuration == target }
+                switch signal {
+                case .null:
+                    nullFits += report.validatedPairs
+                    if !report.suggestions.isEmpty { nullFamiliesSelected += 1 }
+                case .planted: if selected { plantedSelected += 1 }
+                case .borderline: if selected { borderlineSelected += 1 }
+                case .recentOnly: break
+                }
+            }
+        }
+        print("Dependent families (6 seeds, 8 variables, 360 days): null families selected \(nullFamiliesSelected), null full fits \(nullFits), planted target selected \(plantedSelected), borderline target selected \(borderlineSelected)")
+        #expect(nullFits > 0)
+        #expect(nullFamiliesSelected == 0)
+        #expect(plantedSelected == 6)
+        #expect(borderlineSelected < plantedSelected)
+    }
 }
 
 private actor DiscoveryHistory: DiscoveryHealthReader {
-    enum Signal { case planted, recentOnly, borderline }
+    enum Signal { case null, planted, recentOnly, borderline }
+    private let dependentSeed: Int?
+    private let startedFullRead: (@MainActor @Sendable () -> Void)?
     private let signal: Signal
     private let readingsPerDay: Int
     private let source = HealthContributor(id: "fixture", name: "Fixture")
@@ -89,7 +124,10 @@ private actor DiscoveryHistory: DiscoveryHealthReader {
     private(set) var sampleSize = 0
     nonisolated let now = Date(timeIntervalSince1970: 1_704_067_200 + 360 * 86_400)
 
-    init(signal: Signal, readingsPerDay: Int = 1) {
+    init(signal: Signal, readingsPerDay: Int = 1, dependentSeed: Int? = nil,
+         startedFullRead: (@MainActor @Sendable () -> Void)? = nil) {
+        self.startedFullRead = startedFullRead
+        self.dependentSeed = dependentSeed
         self.signal = signal
         self.readingsPerDay = readingsPerDay
     }
@@ -116,15 +154,21 @@ private actor DiscoveryHistory: DiscoveryHealthReader {
         return sample
     }
 
-    func read(_ scope: HealthReadScope) -> HealthReadBatch {
+    func read(_ scope: HealthReadScope) async -> HealthReadBatch {
         fullReads.append(scope.sampleType)
-        return .init(observations: (0..<360).flatMap { points(scope.sampleType, day: $0, count: readingsPerDay) })
+        var observations = points(scope.sampleType, day: 0, count: readingsPerDay)
+        if fullReads.count == 1 { await startedFullRead?() }
+        observations.reserveCapacity(360 * readingsPerDay)
+        for day in 1..<360 {
+            observations += points(scope.sampleType, day: day, count: readingsPerDay)
+        }
+        return .init(observations: observations)
     }
 
     private func points(_ field: String, day: Int, count: Int) -> [HealthObservation] {
         let id = Int(field)!
-        let noise = Self.noise(id, day: day)
-        let prior = Self.noise(0, day: day - 1)
+        let noise = series(id, day: day)
+        let prior = series(0, day: day - 1)
         let value: Double
         switch (id, signal) {
         case (1, .planted): value = 2 * prior + 0.1 * noise
@@ -137,6 +181,11 @@ private actor DiscoveryHistory: DiscoveryHealthReader {
             let time = start.addingTimeInterval(Double(offset))
             return .init(variable: field, record: UUID(), start: time, end: time, contributor: source, value: .quantity(value, unit: "m"))
         }
+    }
+
+    private func series(_ field: Int, day: Int) -> Double {
+        guard let dependentSeed else { return Self.noise(field, day: day) }
+        return (0..<4).reduce(0) { $0 + Self.noise(field + dependentSeed * 16, day: day - $1) } / 4
     }
 
     private static func noise(_ field: Int, day: Int) -> Double {

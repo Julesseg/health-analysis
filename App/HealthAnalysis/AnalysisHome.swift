@@ -8,6 +8,7 @@ enum AnalysisRoute: Hashable {
 struct AnalysisHome: View {
     @Binding var session: HealthAnalysisSession
     @Binding var showingSettings: Bool
+    @State private var attemptedOpen = false
     @State private var path: [AnalysisRoute] = []
 
     @State private var discoveryTask: Task<Void, Never>?
@@ -46,12 +47,14 @@ struct AnalysisHome: View {
                             discover
                         }
                     }
-                } else {
+                } else if attemptedOpen {
                     ContentUnavailableView {
                         Label("Couldn’t open saved analyses.", systemImage: "exclamationmark.triangle")
                     } actions: {
-                        Button("Try again") { session.retryOpeningSavedAnalyses() }
+                        Button("Try again") { Task { await openSavedAnalyses() } }
                     }
+                } else {
+                    ProgressView("Opening saved analyses")
                 }
             }
             .navigationTitle("Analysis")
@@ -69,7 +72,7 @@ struct AnalysisHome: View {
                     DiscoveryView(session: session, report: discoveryReport, progress: discoveryProgress)
                 case .suggestion(let configuration):
                     if let suggestion = discoveryReport?.suggestions.first(where: { $0.configuration == configuration }) {
-                        AnalysisResultPage(session: $session, configuration: configuration, run: suggestion.run, onSave: openSaved)
+                        AnalysisResultPage(session: $session, configuration: configuration, preview: AnalysisPreview(suggestion.run), onSave: openSaved)
                     }
                 case .new:
                     AnalysisBuilder(session: $session, onSave: openSaved)
@@ -85,6 +88,7 @@ struct AnalysisHome: View {
                 }
             }
         }
+        .task { await openSavedAnalyses() }
         .onChange(of: path) {
             if !path.contains(.discover) { endDiscovery() }
         }
@@ -94,6 +98,12 @@ struct AnalysisHome: View {
                 path.removeAll()
             }
         }
+    }
+
+    private func openSavedAnalyses() async {
+        attemptedOpen = false
+        await session.openSavedAnalyses()
+        attemptedOpen = true
     }
 
     private var discover: some View {

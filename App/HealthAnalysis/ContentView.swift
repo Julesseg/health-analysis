@@ -20,6 +20,9 @@ struct ContentView: View {
         .onChange(of: scenePhase == .active && session.savedAnalyses != nil, initial: true) { _, active in
             if active { Task { await session.refreshSavedAnalysesIfNeeded() } }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            if scenePhase == .active { Task { await session.refreshSavedAnalysesIfNeeded() } }
+        }
         .sheet(isPresented: $showingSettings) {
             NavigationStack {
                 Form {

@@ -1,3 +1,5 @@
+import HealthAnalysisCore
+import HealthKit
 import XCTest
 
 final class HealthAnalysisUITests: XCTestCase {
@@ -507,6 +509,56 @@ final class HealthAnalysisUITests: XCTestCase {
         row.tap()
     }
 
+    #if DEBUG
+    @MainActor
+    func testLogSaveOverlapsFullHistoryDiscoveryOnDevice() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let fixture = AnalysisHealthFixture(count: 100_000, hasAlternateSource: false, numeric: true,
+                                            adjusted: false, categories: false, holdsReadForProgress: false)
+        let pulse = HKQuantityTypeIdentifier.restingHeartRate.rawValue
+        let catalog = [ImportedHealthVariable(identifier: pulse, sampleType: pulse, name: "Pulse",
+                                               unit: "count/min", dailySummary: .mean)]
+        var session = HealthAnalysisSession(storeURL: store, healthCatalog: catalog, healthReader: fixture)
+        fixture.seedNumericLog(in: &session)
+        let caffeine = try XCTUnwrap(session.quantities.first)
+        let snapshot = session
+        var finished = false
+        let discovery = Task {
+            defer { finished = true }
+            return await snapshot.discover()
+        }
+        var edit: Range<ContinuousClock.Instant>?
+        var maximumWakeDelay = Duration.zero
+        while !finished {
+            let wake = ContinuousClock.now + .milliseconds(5)
+            try await Task.sleep(until: wake, clock: .continuous)
+            maximumWakeDelay = max(maximumWakeDelay, wake.duration(to: .now))
+            if edit == nil, await fixture.generationStarted != nil, !finished {
+                let started = ContinuousClock.now
+                session.selectTab(.log)
+                session.editQuantity(caffeine.id, on: session.logDay, text: "12")
+                XCTAssertEqual(session.recordedQuantity(caffeine.id, on: session.logDay), 12)
+                edit = started..<ContinuousClock.now
+            }
+        }
+        let report = await discovery.value
+        let question = AnalysisConfiguration(inputs: [.log(caffeine.id)], output: .health(pulse))
+        let suggestion = try XCTUnwrap(report.suggestions.first { $0.configuration == question })
+        XCTAssertEqual(suggestion.run.result.coverage?.observations, 100)
+        let start = await fixture.generationStarted
+        let end = await fixture.generationFinished
+        let generation = try XCTUnwrap(start)..<XCTUnwrap(end)
+        let interval = try XCTUnwrap(edit)
+        XCTAssertTrue(generation.overlaps(interval))
+        let latency = interval.lowerBound.duration(to: interval.upperBound)
+        XCTAssertLessThan(latency, .seconds(1))
+        XCTAssertEqual(HealthAnalysisSession(storeURL: store).recordedQuantity(caffeine.id, on: session.logDay), 12)
+        print("100000-measurement session fixture: Log select/edit/read during full Health generation \(latency), maximum 5 ms main-actor wake delay \(maximumWakeDelay)")
+    }
+    #endif
+
     @MainActor
     func testDiscoversAndSavesAFullHistorySuggestionWhileLogStaysAvailable() {
         continueAfterFailure = false
@@ -541,7 +593,7 @@ final class HealthAnalysisUITests: XCTestCase {
         let title = "Resting heart rate by Caffeine"
         XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 120))
         let elapsed = searchStarted.duration(to: .now)
-        print("Discovery fixture: 100000 measurements, Log navigation and edit \(logLatency), discovery and display \(elapsed)")
+        print("100000-measurement UI fixture: leaving Discover, navigating Log and editing \(logLatency), separate Discover request through visible suggestion \(elapsed)")
         app.buttons[title].tap()
         XCTAssertTrue(app.navigationBars["Analysis Result"].waitForExistence(timeout: 5))
         app.buttons["Save"].tap()

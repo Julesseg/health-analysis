@@ -15,6 +15,8 @@ actor AnalysisHealthFixture: DiscoveryHealthReader {
     nonisolated let holdsReadForProgress: Bool
     private var initialReadReleased = false
     private var hasRead = false
+    private(set) var generationStarted: ContinuousClock.Instant?
+    private(set) var generationFinished: ContinuousClock.Instant?
 
     static let configured: AnalysisHealthFixture? = {
         guard let value = ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_HISTORY"],
@@ -95,6 +97,7 @@ actor AnalysisHealthFixture: DiscoveryHealthReader {
         }
         var observations: [HealthObservation] = []
         observations.reserveCapacity(count)
+        generationStarted = .now
         for batch in stride(from: 0, to: count, by: 512) {
             for index in batch..<min(batch + 512, count) {
                 let day = index / 1_000
@@ -112,6 +115,7 @@ actor AnalysisHealthFixture: DiscoveryHealthReader {
             }
             await Task.yield()
         }
+        generationFinished = .now
         return HealthReadBatch(observations: observations)
     }
 

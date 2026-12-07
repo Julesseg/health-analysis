@@ -1,25 +1,38 @@
 import HealthAnalysisCore
 import SwiftUI
 
+struct AnalysisPreview {
+    let run: AnalysisRun
+    let failure: AnalysisRun?
+
+    init(_ attempt: AnalysisRun, previous: AnalysisRun? = nil) {
+        if !attempt.canReplaceResult, let previous, previous.canReplaceResult {
+            run = previous
+            failure = attempt
+        } else {
+            run = attempt
+            failure = nil
+        }
+    }
+}
+
 struct AnalysisResultPage: View {
     @Binding var session: HealthAnalysisSession
     let configuration: AnalysisConfiguration
-    let run: AnalysisRun?
+    let preview: AnalysisPreview?
     let editing: SavedAnalysis?
     let isSaved: Bool
     let onSave: (UUID) -> Void
-    let onRun: ((AnalysisRun) -> Void)?
-    @State private var latest: AnalysisRun?
+    let onRun: ((AnalysisPreview) -> Void)?
+    @State private var latest: AnalysisPreview?
     @State private var phase: NumericAnalysisPhase?
     @State private var isRunning = false
-    @State private var failedUpdate: [AnalysisHealthReport]?
-    @State private var updateFailed = false
 
-    init(session: Binding<HealthAnalysisSession>, configuration: AnalysisConfiguration, run: AnalysisRun,
-         editing: SavedAnalysis? = nil, onRun: ((AnalysisRun) -> Void)? = nil, onSave: @escaping (UUID) -> Void) {
+    init(session: Binding<HealthAnalysisSession>, configuration: AnalysisConfiguration, preview: AnalysisPreview,
+         editing: SavedAnalysis? = nil, onRun: ((AnalysisPreview) -> Void)? = nil, onSave: @escaping (UUID) -> Void) {
         _session = session
         self.configuration = configuration
-        self.run = run
+        self.preview = preview
         self.editing = editing
         self.onSave = onSave
         self.onRun = onRun
@@ -29,7 +42,7 @@ struct AnalysisResultPage: View {
     init(session: Binding<HealthAnalysisSession>, saved: SavedAnalysis, onSave: @escaping (UUID) -> Void) {
         _session = session
         configuration = saved.configuration
-        run = saved.lastRun
+        preview = saved.lastRun.map { AnalysisPreview($0) }
         editing = saved
         self.onSave = onSave
         onRun = nil
@@ -40,10 +53,11 @@ struct AnalysisResultPage: View {
         let savedStatus = isSaved ? editing.map { session.refreshStatus(for: $0.id) } : nil
         let currentPhase: NumericAnalysisPhase? = if case .updating(let current) = savedStatus { current } else { phase }
         Group {
-            if let shown = latest ?? run {
-                AnalysisResultView(result: shown.result, failedUpdate: failedUpdate, phase: currentPhase,
+            if let current = latest ?? preview {
+                let shown = current.run
+                AnalysisResultView(result: shown.result, failedUpdate: current.failure?.result.health, phase: currentPhase,
                                    isStale: shown.logRevisions != session.analysisLogRevisions(for: configuration.variables),
-                                   lastUpdated: isSaved ? shown.completedAt : nil, needsRetry: savedStatus == .needsRetry)
+                                   lastUpdated: isSaved || current.failure != nil ? shown.completedAt : nil, needsRetry: savedStatus == .needsRetry)
             } else {
                 ContentUnavailableView {
                     Label("No result yet", systemImage: "chart.xyaxis.line")
@@ -64,12 +78,9 @@ struct AnalysisResultPage: View {
             } else {
                 Button("Run again", action: runAgain).disabled(isRunning)
                 SaveAnalysisButton(session: $session, editing: editing, configuration: configuration,
-                                   run: latest ?? run, onSave: onSave)
+                                   preview: latest ?? preview, onSave: onSave)
                     .disabled(isRunning)
             }
-        }
-        .alert("Couldn’t update the result. Try again.", isPresented: $updateFailed) {
-            Button("OK") {}
         }
     }
 
@@ -77,20 +88,12 @@ struct AnalysisResultPage: View {
         guard !isRunning else { return }
         let snapshot = session
         isRunning = true
-        failedUpdate = nil
         Task {
             defer { phase = nil; isRunning = false }
             let update = await snapshot.runAnalysis(configuration, refresh: true) { phase = $0 }
-            if update.result.coverage == nil, (latest ?? run)?.result.coverage != nil {
-                if update.result.issue == .healthReadFailed {
-                    failedUpdate = update.result.health
-                } else {
-                    updateFailed = true
-                }
-                return
-            }
-            latest = update
-            onRun?(update)
+            let result = AnalysisPreview(update, previous: (latest ?? preview)?.run)
+            latest = result
+            onRun?(result)
         }
     }
 }
@@ -99,46 +102,54 @@ struct SaveAnalysisButton: View {
     @Binding var session: HealthAnalysisSession
     let editing: SavedAnalysis?
     let configuration: AnalysisConfiguration
-    let run: AnalysisRun?
+    let preview: AnalysisPreview?
     let onSave: (UUID) -> Void
     @State private var showingSave = false
-    @State private var title = ""
+
+    var body: some View {
+        Button("Save") { showingSave = true }
+            .sheet(isPresented: $showingSave) {
+                SaveAnalysisSheet(title: editing?.title ?? session.defaultAnalysisTitle(for: configuration)) { title in
+                    let id = try await session.saveAnalysis(id: editing?.id, title: title, configuration: configuration,
+                                                            run: preview?.run, failedAttemptAt: preview?.failure?.completedAt)
+                    showingSave = false
+                    onSave(id)
+                }
+            }
+    }
+}
+
+private struct SaveAnalysisSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var title: String
+    let save: (String) async throws -> Void
+    @State private var saving = false
     @State private var failed = false
 
     var body: some View {
-        Button("Save") {
-            title = editing?.title ?? session.defaultAnalysisTitle(for: configuration)
-            failed = false
-            showingSave = true
-        }
-        .sheet(isPresented: $showingSave) {
-            NavigationStack {
-                Form {
-                    TextField("Title", text: $title)
-                    if failed {
-                        Text("Couldn’t save this analysis. Try again.")
-                    }
+        NavigationStack {
+            Form {
+                TextField("Title", text: $title).disabled(saving)
+                if failed { Text("Couldn’t save this analysis. Try again.") }
+            }
+            .navigationTitle("Save Analysis")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
                 }
-                .navigationTitle("Save Analysis")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { showingSave = false }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") {
-                            do {
-                                let id = try session.saveAnalysis(id: editing?.id, title: title, configuration: configuration, run: run)
-                                showingSave = false
-                                onSave(id)
-                            } catch {
-                                failed = true
-                            }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        saving = true
+                        Task {
+                            defer { saving = false }
+                            do { try await save(title) } catch { failed = true }
                         }
-                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                    .disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
+        .interactiveDismissDisabled(saving)
     }
 }

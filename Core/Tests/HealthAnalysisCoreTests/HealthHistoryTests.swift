@@ -361,7 +361,7 @@ struct HealthHistoryTests {
         var session = open()
         let input = try session.createQuantity(name: "Coffee", unit: "cups", defaultText: "0", effectiveDay: session.logDay)
         for field in ["workout/duration", "workout/pulse"] {
-            try session.saveAnalysis(title: field, configuration: .init(inputs: [.log(input.id)], output: .health(field)))
+            try await session.saveAnalysis(title: field, configuration: .init(inputs: [.log(input.id)], output: .health(field)))
         }
         await session.refreshSavedAnalysesIfNeeded(now: beforeMidnight)
         let first = try #require(session.savedAnalyses?.compactMap { $0.lastRun?.completedAt })
@@ -369,7 +369,11 @@ struct HealthHistoryTests {
         session = open()
         await session.refreshSavedAnalysesIfNeeded(now: beforeMidnight.addingTimeInterval(30))
         #expect(session.savedAnalyses?.compactMap { $0.lastRun?.completedAt } == first)
-        await session.refreshSavedAnalysesIfNeeded(now: beforeMidnight.addingTimeInterval(60))
+        let active = session
+        let midnight = beforeMidnight.addingTimeInterval(60)
+        let dayChange = Task { await active.refreshSavedAnalysesIfNeeded(now: midnight) }
+        await active.refreshSavedAnalysesIfNeeded(now: midnight)
+        await dayChange.value
         let scope = HealthReadScope(sampleType: "workout", contributor: "watch", fields: ["workout/duration", "workout/pulse"])
         #expect(await fixture.requests == [scope, scope])
         #expect(session.savedAnalyses?.compactMap { $0.lastRun?.completedAt } != first)
@@ -390,8 +394,8 @@ struct HealthHistoryTests {
         let unrelated = try session.createQuantity(name: "Water", unit: "cups", defaultText: "0", effectiveDay: session.logDay)
         let pulse = AnalysisConfiguration(inputs: [.log(input.id)], output: .health("heart"))
         let activity = AnalysisConfiguration(inputs: [.log(input.id)], output: .health("steps"))
-        let first = try session.saveAnalysis(title: "Pulse", configuration: pulse)
-        let second = try session.saveAnalysis(title: "Activity", configuration: activity)
+        let first = try await session.saveAnalysis(title: "Pulse", configuration: pulse)
+        let second = try await session.saveAnalysis(title: "Activity", configuration: activity)
         await fixture.blockRead(for: "steps")
         let snapshot = session
         let daily = Task { await snapshot.refreshSavedAnalysesIfNeeded() }
@@ -400,7 +404,7 @@ struct HealthHistoryTests {
         session.selectTab(.log)
         session.editQuantity(unrelated.id, on: session.logDay, text: "2")
         #expect(session.recordedQuantity(unrelated.id, on: session.logDay) == 2)
-        try session.saveAnalysis(id: second, title: "Edited", configuration: pulse)
+        try await session.saveAnalysis(id: second, title: "Edited", configuration: pulse)
         await fixture.replaceRead(observations: [heart, observation("heart", now.addingTimeInterval(-86_400), "watch"), steps])
         await session.refreshSavedAnalysis(first)
         let current = try #require(session.savedAnalyses?.first?.lastRun)
@@ -427,8 +431,8 @@ struct HealthHistoryTests {
         let day = LogDay(now.addingTimeInterval(-86_400), timeZone: .gmt)
         let input = try session.createQuantity(name: "Coffee", unit: "cups", defaultText: "0", effectiveDay: day)
         session.editQuantity(input.id, on: day, text: "1")
-        let first = try session.saveAnalysis(title: "Pulse", configuration: .init(inputs: [.log(input.id)], output: .health("heart")))
-        try session.saveAnalysis(title: "Activity", configuration: .init(inputs: [.log(input.id)], output: .health("steps")))
+        let first = try await session.saveAnalysis(title: "Pulse", configuration: .init(inputs: [.log(input.id)], output: .health("heart")))
+        try await session.saveAnalysis(title: "Activity", configuration: .init(inputs: [.log(input.id)], output: .health("steps")))
         await session.refreshSavedAnalysis(first)
         #expect(session.savedAnalyses?.first?.lastRun?.result.health.first?.measurementCount == 1)
         #expect(try await session.selectHealthContributor("phone", for: "heart") == .available)

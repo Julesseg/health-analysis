@@ -16,6 +16,11 @@ public struct AnalysisRun: Codable, Sendable {
     public let result: NumericAnalysisResult
     public let completedAt: Date
     public let logRevisions: [UUID: UUID]
+
+    public var canReplaceResult: Bool {
+        result.coverage != nil && result.issue != .cancelled &&
+            !result.health.contains { $0.status == .empty && $0.measurementCount > 0 }
+    }
 }
 
 public enum SavedAnalysisError: Error, Equatable {
@@ -43,6 +48,8 @@ final class SavedAnalysisStore {
     private(set) var analyses: [SavedAnalysis]? {
         didSet { generation += 1 }
     }
+    private var opening: Task<([SavedAnalysis], RefreshRecord), Error>?
+    private var edits: [UUID: UUID] = [:]
     private var generation = 0
     private var record = RefreshRecord()
     private var active: [UUID: (token: UUID, phase: NumericAnalysisPhase)] = [:]
@@ -54,17 +61,28 @@ final class SavedAnalysisStore {
         url = logURL.appendingPathExtension("analyses").appendingPathComponent("saved.json")
     }
 
-    func open() {
+    @MainActor
+    func open() async {
         guard analyses == nil else { return }
-        do {
-            record = try load(RefreshRecord.self, from: recordURL) ?? .init()
-            analyses = try load([SavedAnalysis].self, from: url) ?? []
-        } catch {
-            analyses = nil
+        if opening == nil {
+            opening = Task.detached { [url, recordURL] in
+                let saved = try Self.load([SavedAnalysis].self, from: url) ?? []
+                do {
+                    return (saved, try Self.load(RefreshRecord.self, from: recordURL) ?? .init())
+                } catch is DecodingError {
+                    return (saved, RefreshRecord(needsRetry: Set(saved.map(\.id))))
+                }
+            }
         }
+        let loaded = try? await opening?.value
+        if let (saved, bookkeeping) = loaded, analyses == nil {
+            record = bookkeeping
+            analyses = saved
+        }
+        opening = nil
     }
 
-    private func load<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
+    private static func load<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
         do {
             return try JSONDecoder().decode(type, from: Data(contentsOf: url))
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
@@ -118,45 +136,70 @@ final class SavedAnalysisStore {
         for id in ids where isActive(id, token: token) { interrupt(id) }
     }
 
-    func clearRetry(_ id: UUID) {
-        interrupt(id)
-        guard record.needsRetry.contains(id) else { return }
-        var updated = record
-        updated.needsRetry.remove(id)
-        try? setRecord(updated)
-    }
-
     private func setRecord(_ updated: RefreshRecord) throws {
         try HealthImportStorage.write(updated, to: recordURL, excludingFromBackup: directory)
         record = updated
     }
 
-    func write(_ updated: [SavedAnalysis]) throws {
-        try HealthImportStorage.write(updated, to: url, excludingFromBackup: directory)
-        analyses = updated
+    @MainActor
+    func save(id: UUID, change: (SavedAnalysis?) throws -> (SavedAnalysis, Bool?)) async throws {
+        let token = UUID()
+        edits[id] = token
+        defer { if edits[id] == token { edits[id] = nil } }
+        let refreshAtStart = active[id]?.token
+        try await write(id: id, current: { edits[id] == token }) { previous in
+            let (analysis, retry) = try change(previous)
+            if let refresh = active[id]?.token, refresh != refreshAtStart, previous?.configuration == analysis.configuration {
+                return (analysis, nil)
+            }
+            return (analysis, retry)
+        }
     }
 
     @MainActor
     func commit(_ run: AnalysisRun, to id: UUID, token: UUID) async throws {
+        try await write(id: id, current: { isActive(id, token: token) }) { existing in
+            guard let existing else { throw SavedAnalysisError.missingAnalysis }
+            return (SavedAnalysis(id: id, title: existing.title, configuration: existing.configuration, lastRun: run), false)
+        }
+    }
+
+    @MainActor
+    private func write(id: UUID, current: () -> Bool, change: (SavedAnalysis?) throws -> (SavedAnalysis, Bool?)) async throws {
         let directory = directory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporary = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
-                                                    appropriateFor: url, create: true)
+                                                    appropriateFor: directory, create: true)
         defer { try? FileManager.default.removeItem(at: temporary) }
         let staging = temporary.appendingPathComponent(url.lastPathComponent)
-        while !Task.isCancelled, isActive(id, token: token),
-              var updated = analyses, let index = updated.firstIndex(where: { $0.id == id }) {
-            let existing = updated[index]
-            updated[index] = SavedAnalysis(id: id, title: existing.title, configuration: existing.configuration, lastRun: run)
+        while current(), !Task.isCancelled {
+            guard var updated = analyses else { throw CocoaError(.fileReadUnknown) }
             let version = generation
+            let index = updated.firstIndex { $0.id == id }
+            let (analysis, retry) = try change(index.map { updated[$0] })
+            if let index { updated[index] = analysis } else { updated.append(analysis) }
             try await Task.detached { [updated] in
                 try HealthImportStorage.write(updated, to: staging, excludingFromBackup: directory)
             }.value
-            guard !Task.isCancelled, isActive(id, token: token) else { return }
+            guard current(), !Task.isCancelled else { throw CancellationError() }
             if generation != version { continue }
+            if retry == true, !record.needsRetry.contains(id) {
+                var pending = record
+                pending.needsRetry.insert(id)
+                try setRecord(pending)
+            }
             guard rename(staging.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
             analyses = updated
-            clearRetry(id)
+            if let retry {
+                interrupt(id)
+                if !retry, record.needsRetry.contains(id) {
+                    var updated = record
+                    updated.needsRetry.remove(id)
+                    try? setRecord(updated)
+                }
+            }
             return
         }
+        throw CancellationError()
     }
 }

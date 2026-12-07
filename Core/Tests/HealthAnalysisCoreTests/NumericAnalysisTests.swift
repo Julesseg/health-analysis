@@ -27,21 +27,26 @@ struct NumericAnalysisTests {
         var session = open(store, reader: reader)
         let input = try session.createQuantity(name: "Activity", unit: "min", defaultText: "0", effectiveDay: day(0))
         for i in 0..<120 { session.editQuantity(input.id, on: day(i), text: String(i % 7)) }
-        await reader.replace((0..<120).map { reading($0 + 1, value: Double(50 + 2 * ($0 % 7))) })
         await session.refreshSavedAnalysesIfNeeded(now: date(120))
         #expect(await reader.probes.isEmpty)
         #expect(await reader.requests.isEmpty)
+        let records = (0..<120).map { _ in UUID() }
+        await reader.replace(records.enumerated().map { reading($0.offset + 1, value: Double(50 + $0.offset % 7), record: $0.element) })
+        let cached = await session.runNumericAnalysis(inputs: [.log(input.id)], output: .health("resting"), now: date(121))
+        #expect(abs(try #require(cached.effects.first).estimate - 1) < 1e-10)
+        await reader.replace(records.enumerated().map { reading($0.offset + 1, value: Double(50 + 2 * ($0.offset % 7)), record: $0.element) })
         let report = await session.discover(now: date(121))
         let question = AnalysisConfiguration(inputs: [.log(input.id)], output: .health("resting"))
         let suggestion = try #require(report.suggestions.first { $0.configuration == question })
         #expect(suggestion.run.result.coverage?.observations == 120)
         #expect(suggestion.run.result.confidence == .high)
         #expect(abs(try #require(suggestion.run.result.effects.first).estimate - 2) < 1e-10)
-        #expect(await reader.requests == ["resting"])
+        #expect(await reader.requests == ["resting", "resting"])
         #expect(session.savedAnalyses?.isEmpty == true)
         let title = session.defaultAnalysisTitle(for: question)
-        try session.saveAnalysis(title: title, configuration: question, run: suggestion.run)
+        try await session.saveAnalysis(title: title, configuration: question, run: suggestion.run)
         let reopened = open(store, reader: reader)
+        await reopened.openSavedAnalyses()
         let saved = try #require(reopened.savedAnalyses?.first)
         #expect(saved.configuration == question)
         #expect(saved.title == "Resting heart rate by Activity")
@@ -52,7 +57,7 @@ struct NumericAnalysisTests {
         #expect(abs(updated.estimate - 3) < 1e-10)
         await reopened.refreshSavedAnalysesIfNeeded(now: date(122))
         #expect(await reader.probes == ["glucose", "resting"])
-        #expect(await reader.requests == ["resting", "resting", "resting"])
+        #expect(await reader.requests == ["resting", "resting", "resting", "resting"])
     }
 
     @Test func fitsClockTimesAcrossMidnightInEitherRoleUsingTheEnteredDays() async throws {
@@ -102,13 +107,13 @@ struct NumericAnalysisTests {
         let sleep = try session.createLogVariable(name: "Sleep time", kind: .time, startDay: day(0))
         // March 10 skips 02:30, November 3 repeats 01:15 and 01:45 in Los Angeles.
         for (index, input, output) in [(69, 150, 240), (307, 75, 105), (308, 75, 105), (309, 1_320, 1_260)] {
-            session.editTypedValue(caffeine.id, on: day(index), value: .time(LocalTime(rawValue: input)!))
-            session.editTypedValue(sleep.id, on: day(index), value: .time(LocalTime(rawValue: output)!))
+            session.editTypedValue(caffeine.id, on: day(index), value: .time(LocalTime(rawValue: input)!), eventTimeZone: losAngeles)
+            session.editTypedValue(sleep.id, on: day(index), value: .time(LocalTime(rawValue: output)!), eventTimeZone: losAngeles)
         }
         for index in 310...311 {
-            session.editTypedValue(sleep.id, on: day(index), value: .time(LocalTime(hour: 22, minute: 0)!))
+            session.editTypedValue(sleep.id, on: day(index), value: .time(LocalTime(hour: 22, minute: 0)!), eventTimeZone: losAngeles)
         }
-        session.confirmDay(day(310))
+        session.confirmDay(day(310), eventTimeZone: losAngeles)
         session = HealthAnalysisSession(storeURL: store, timeZone: TimeZone(identifier: "Asia/Tokyo")!)
         let result = await session.runNumericAnalysis(inputs: [.log(caffeine.id)], output: .log(sleep.id))
         #expect(result.coverage?.outputDays == 6)
@@ -117,6 +122,35 @@ struct NumericAnalysisTests {
         #expect(result.coverage?.lastDay == day(310))
         #expect(result.coverage?.daysWithConfirmedDefaults == 1)
         #expect(session.typedObservation(for: caffeine.id, on: day(69))?.value.localTime?.rawValue == 150)
+    }
+
+    @Test func backdatingAfterTravelRequiresAnEventZoneForInstantComparisons() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let west = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let east = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        let today = LogDay(.now, timeZone: west)
+        let earlier = day(1)
+        var session = HealthAnalysisSession(storeURL: store, timeZone: west)
+        let time = LogValue.time(try #require(LocalTime(hour: 20, minute: 0)))
+        let sleep = try session.createLogVariable(name: "Sleep", kind: .time, startDay: earlier)
+        let tea = try session.createLogVariable(name: "Tea", kind: .time, defaultValue: time, startDay: earlier)
+        session.editTypedValue(tea.id, on: today, value: .time(LocalTime(hour: 7, minute: 0)!))
+        session.editTypedValue(sleep.id, on: today, value: .time(LocalTime(hour: 21, minute: 0)!))
+        session = HealthAnalysisSession(storeURL: store, timeZone: east)
+        session.editTypedValue(tea.id, on: today, value: .time(LocalTime(hour: 6, minute: 0)!))
+        for index in 1...2 {
+            session.editTypedValue(sleep.id, on: day(index), value: .time(LocalTime(hour: 21, minute: 0)!), eventTimeZone: west)
+        }
+        session.editTypedValue(tea.id, on: earlier, value: time)
+        session.confirmDay(day(2))
+        let result = await session.runNumericAnalysis(inputs: [.log(tea.id)], output: .log(sleep.id))
+        #expect(result.coverage?.outputDays == 3)
+        #expect(result.coverage?.observations == 1)
+        #expect(result.coverage?.firstDay == today)
+        #expect(session.typedObservation(for: tea.id, on: earlier)?.value == time)
+        #expect(session.typedObservation(for: tea.id, on: day(2))?.origin == .confirmedDefault)
     }
 
     @Test func clipsHealthInputsAtTheClockOutputAndKeepsUntimedInputsOnThePreviousDay() async throws {
@@ -129,7 +163,7 @@ struct NumericAnalysisTests {
         let load = try session.createQuantity(name: "Load", unit: "kg", defaultText: "0", effectiveDay: day(0))
         session.editQuantity(load.id, on: day(0), text: "12")
         session.editQuantity(load.id, on: day(1), text: "99")
-        session.editTypedValue(sleep.id, on: day(1), value: .time(LocalTime(hour: 1, minute: 30)!))
+        session.editTypedValue(sleep.id, on: day(1), value: .time(LocalTime(hour: 1, minute: 30)!), eventTimeZone: tokyo)
         let reader = NumericHistory()
         let early = date(0, hour: 16) // 01:00 on January 2 in Tokyo.
         await reader.replace([
@@ -158,7 +192,7 @@ struct NumericAnalysisTests {
         let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo"))
         var session = HealthAnalysisSession(storeURL: store, timeZone: tokyo)
         let caffeine = try session.createLogVariable(name: "Last caffeine", kind: .time, startDay: day(0))
-        session.editTypedValue(caffeine.id, on: day(0), value: .time(LocalTime(hour: 23, minute: 30)!))
+        session.editTypedValue(caffeine.id, on: day(0), value: .time(LocalTime(hour: 23, minute: 30)!), eventTimeZone: tokyo)
         let reader = NumericHistory()
         await reader.replace([
             .init(variable: "resting", record: UUID(), start: date(0, hour: 16), end: date(1, hour: 20),
@@ -170,8 +204,9 @@ struct NumericAnalysisTests {
         #expect(result.coverage?.firstDay == day(2))
 
         // The January 3 Los Angeles entry follows the January 4 Tokyo reading in absolute time.
-        session = HealthAnalysisSession(storeURL: store, timeZone: TimeZone(identifier: "America/Los_Angeles")!)
-        session.editTypedValue(caffeine.id, on: day(2), value: .time(LocalTime(hour: 23, minute: 30)!))
+        let losAngeles = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        session = HealthAnalysisSession(storeURL: store, timeZone: losAngeles)
+        session.editTypedValue(caffeine.id, on: day(2), value: .time(LocalTime(hour: 23, minute: 30)!), eventTimeZone: losAngeles)
         let withZones = [(0, 1), (2, 2)].map { startDay, endDay in
             HealthObservation(variable: "resting", record: UUID(), start: date(startDay, hour: 16),
                               end: date(endDay, hour: 20), contributor: NumericHistory.source,
@@ -961,8 +996,9 @@ struct NumericAnalysisTests {
         let question = AnalysisConfiguration(inputs: [.log(input.id)], output: .health("resting"))
         #expect(session.defaultAnalysisTitle(for: question) == "Resting heart rate by Caffeine")
         let run = await session.runAnalysis(question)
-        let id = try session.saveAnalysis(title: "Coffee and my pulse", configuration: question, run: run)
+        let id = try await session.saveAnalysis(title: "Coffee and my pulse", configuration: question, run: run)
         session = open(store, reader: reader)
+        await session.openSavedAnalyses()
         let saved = try #require(session.savedAnalyses?.first)
         #expect(saved.id == id)
         #expect(saved.title == "Coffee and my pulse")
@@ -987,15 +1023,16 @@ struct NumericAnalysisTests {
         let original = AnalysisConfiguration(inputs: [.log(input.id)], output: .health("glucose"))
         let changed = AnalysisConfiguration(inputs: [.health("resting")], output: .health("glucose"))
         let run = await session.runAnalysis(original)
-        let first = try session.saveAnalysis(title: "First", configuration: original, run: run)
-        let other = try session.saveAnalysis(title: "Second", configuration: original, run: run)
-        try session.saveAnalysis(id: first, title: "Renamed", configuration: original)
+        let first = try await session.saveAnalysis(title: "First", configuration: original, run: run)
+        let other = try await session.saveAnalysis(title: "Second", configuration: original, run: run)
+        try await session.saveAnalysis(id: first, title: "Renamed", configuration: original)
         #expect(session.savedAnalyses?.first?.lastRun?.completedAt == run.completedAt)
-        #expect(throws: SavedAnalysisError.resultMismatch) {
-            try session.saveAnalysis(id: first, title: "Changed", configuration: changed, run: run)
+        await #expect(throws: SavedAnalysisError.resultMismatch) {
+            try await session.saveAnalysis(id: first, title: "Changed", configuration: changed, run: run)
         }
-        try session.saveAnalysis(id: first, title: "Changed", configuration: changed)
+        try await session.saveAnalysis(id: first, title: "Changed", configuration: changed)
         session = open(store, reader: reader)
+        await session.openSavedAnalyses()
         #expect(session.savedAnalyses?.map(\.id) == [first, other])
         let edited = try #require(session.savedAnalyses?.first)
         #expect(edited.configuration == changed)
@@ -1012,13 +1049,19 @@ struct NumericAnalysisTests {
         var session = open(store, reader: reader)
         let input = try session.createQuantity(name: "Coffee", unit: "cups", defaultText: "0", effectiveDay: day(0))
         session.editQuantity(input.id, on: day(0), text: "1")
-        let selected = try session.saveAnalysis(title: "Pulse", configuration: .init(inputs: [.log(input.id)], output: .health("resting")))
-        try session.saveAnalysis(title: "Glucose", configuration: .init(inputs: [.log(input.id)], output: .health("glucose")))
+        let selected = try await session.saveAnalysis(title: "Pulse", configuration: .init(inputs: [.log(input.id)], output: .health("resting")))
+        try await session.saveAnalysis(title: "Glucose", configuration: .init(inputs: [.log(input.id)], output: .health("glucose")))
         await reader.replace([reading(1, value: 60)])
         await session.refreshSavedAnalysis(selected)
         let previous = try #require(session.savedAnalyses?.first?.lastRun)
         #expect(previous.result.coverage?.observations == 1)
         await reader.replace([])
+        let question = AnalysisConfiguration(inputs: [.log(input.id)], output: .health("resting"))
+        let attempt = await session.runAnalysis(question, refresh: true)
+        #expect(attempt.result.coverage?.observations == 0)
+        try await session.saveAnalysis(id: selected, title: "Edited pulse", configuration: question, run: attempt)
+        #expect(session.savedAnalyses?.first?.lastRun?.completedAt == previous.completedAt)
+        #expect(session.refreshStatus(for: selected) == .needsRetry)
         await session.refreshSavedAnalysis(selected)
         #expect(session.savedAnalyses?.first?.lastRun?.completedAt == previous.completedAt)
         #expect(session.refreshStatus(for: selected) == .needsRetry)
@@ -1026,8 +1069,9 @@ struct NumericAnalysisTests {
         await session.refreshSavedAnalysis(selected)
         #expect(session.savedAnalyses?.first?.lastRun?.completedAt == previous.completedAt)
         #expect(session.savedAnalyses?.last?.lastRun == nil)
-        #expect(await reader.requests == ["resting", "resting", "resting"])
+        #expect(await reader.requests == ["resting", "resting", "resting", "resting"])
         let reopened = open(store, reader: reader)
+        await reopened.openSavedAnalyses()
         #expect(reopened.savedAnalyses?.first?.lastRun?.completedAt == previous.completedAt)
         #expect(reopened.refreshStatus(for: selected) == .needsRetry)
         await reader.fail(with: nil)
@@ -1035,6 +1079,95 @@ struct NumericAnalysisTests {
         await reopened.refreshSavedAnalysis(selected)
         #expect(reopened.refreshStatus(for: selected) == .idle)
         #expect(reopened.savedAnalyses?.first?.lastRun?.completedAt != previous.completedAt)
+    }
+
+    @Test func malformedRefreshBookkeepingRecoversTheSavedRunButAnUnreadableFileCanBeRetried() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let reader = NumericHistory()
+        var session = open(store, reader: reader)
+        let input = try session.createQuantity(name: "Coffee", unit: "cups", defaultText: "0", effectiveDay: day(0))
+        let question = AnalysisConfiguration(inputs: [.log(input.id)], output: .health("resting"))
+        let run = await session.runAnalysis(question)
+        let id = try await session.saveAnalysis(title: "Pulse", configuration: question, run: run)
+        let archive = store.appendingPathExtension("analyses")
+        let saved = archive.appendingPathComponent("saved.json")
+        let original = try Data(contentsOf: saved)
+        let record = archive.appendingPathComponent("refresh.json")
+        try FileManager.default.createDirectory(at: record, withIntermediateDirectories: false)
+        session = open(store, reader: reader)
+        await session.openSavedAnalyses()
+        #expect(session.savedAnalyses == nil)
+        try FileManager.default.removeItem(at: record)
+        try Data("{".utf8).write(to: record)
+        await session.openSavedAnalyses()
+        #expect(session.savedAnalyses?.first?.lastRun?.completedAt == run.completedAt)
+        #expect(session.refreshStatus(for: id) == .needsRetry)
+        #expect(try Data(contentsOf: saved) == original)
+        await session.refreshSavedAnalysesIfNeeded()
+        #expect(session.refreshStatus(for: id) == .idle)
+    }
+
+    @Test func openingAndEditingALargeSavedArchiveAllowsMainActorWorkAndPreservesConcurrentEdits() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let reader = NumericHistory()
+        var session = open(store, reader: reader)
+        let input = try session.createQuantity(name: "Coffee", unit: "cups", defaultText: "0", effectiveDay: day(0))
+        for index in 0..<120 { session.editQuantity(input.id, on: day(index), text: String(index % 7)) }
+        await reader.replace((0..<120).map { reading($0 + 1, value: Double(50 + $0 % 7)) })
+        let question = AnalysisConfiguration(inputs: [.log(input.id)], output: .health("resting"))
+        let run = await session.runAnalysis(question)
+        let id = try await session.saveAnalysis(title: "Pulse", configuration: question, run: run)
+        let archive = store.appendingPathExtension("analyses").appendingPathComponent("saved.json")
+        let object = try #require((JSONSerialization.jsonObject(with: Data(contentsOf: archive)) as? [[String: Any]])?.first)
+        var entries = [object]
+        for _ in 1..<64 {
+            var copy = object
+            copy["id"] = UUID().uuidString
+            entries.append(copy)
+        }
+        let data = try JSONSerialization.data(withJSONObject: entries)
+        try data.write(to: archive)
+
+        var ticks = 0
+        let heartbeat = Task { @MainActor in
+            while !Task.isCancelled {
+                ticks += 1
+                try await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        defer { heartbeat.cancel() }
+        let start = ContinuousClock.now
+        session = open(store, reader: reader)
+        await session.openSavedAnalyses()
+        let opened = ContinuousClock.now
+        let openingTicks = ticks
+        try await session.saveAnalysis(id: id, title: "First title", configuration: question)
+        let renamed = ContinuousClock.now
+        let renameTicks = ticks - openingTicks
+        let editing = session
+        let rename = Task { try await editing.saveAnalysis(id: id, title: "Renamed", configuration: question) }
+        let created = try await session.saveAnalysis(title: "New", configuration: question, run: run)
+        _ = try await rename.value
+        let savingTicks = ticks - openingTicks - renameTicks
+        print("Saved archive: \(data.count) bytes, open \(start.duration(to: opened)) (\(openingTicks) main-actor ticks), rename \(opened.duration(to: renamed)) (\(renameTicks) ticks), concurrent save and rename \(renamed.duration(to: .now)) (\(savingTicks) ticks)")
+        #expect(openingTicks > 0)
+        #expect(renameTicks > 0)
+        #expect(savingTicks > 0)
+        session = open(store, reader: reader)
+        await session.openSavedAnalyses()
+        #expect(session.savedAnalyses?.count == 65)
+        #expect(session.savedAnalyses?.first { $0.id == id }?.title == "Renamed")
+        #expect(session.savedAnalyses?.first { $0.id == created }?.lastRun?.completedAt == run.completedAt)
+        try FileManager.default.removeItem(at: archive)
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: false)
+        await #expect(throws: CocoaError.self) {
+            try await session.saveAnalysis(id: id, title: "Lost", configuration: question)
+        }
+        #expect(session.savedAnalyses?.first { $0.id == id }?.title == "Renamed")
     }
 
     private func open(_ store: URL, reader: NumericHistory) -> HealthAnalysisSession {

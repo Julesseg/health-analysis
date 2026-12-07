@@ -4,8 +4,6 @@ import SwiftUI
 struct ContentView: View {
     @Binding var session: HealthAnalysisSession
     @State private var showingSettings = false
-    @State private var requestingHealthAccess = false
-    @State private var healthAccessFeedback: LocalizedStringKey?
 
     var body: some View {
         TabView(selection: Binding(get: { session.tab }, set: { session.selectTab($0) })) {
@@ -44,19 +42,8 @@ struct ContentView: View {
         .sheet(isPresented: $showingSettings) {
             NavigationStack {
                 Form {
-                    Section {
-                        NavigationLink("Apple Health Sources") { HealthSourcesView(session: session) }
-                        Button("Request Apple Health Access") {
-                            Task { await requestHealthAccess() }
-                        }
-                        .disabled(requestingHealthAccess)
-                    } footer: {
-                        if requestingHealthAccess {
-                            ProgressView("Requesting access…")
-                        } else {
-                            Text(healthAccessFeedback ?? "Choose which measurements to share. History is imported on demand.")
-                        }
-                    }
+                    NavigationLink("Apple Health Sources") { HealthSourcesView(session: session) }
+                    HealthAccessSection(session: session)
                     LabeledContent("App") { Text("Health Analysis") }
                 }
                 .navigationTitle("Settings")
@@ -67,18 +54,6 @@ struct ContentView: View {
                     }
                 }
             }
-        }
-    }
-
-    private func requestHealthAccess() async {
-        guard !requestingHealthAccess else { return }
-        requestingHealthAccess = true
-        defer { requestingHealthAccess = false }
-        do {
-            try await session.requestHealthAccess()
-            healthAccessFeedback = "Manage access in Health under Profile → Privacy → Apps → Health Analysis."
-        } catch {
-            healthAccessFeedback = "Couldn’t request Apple Health access. Try again."
         }
     }
 }

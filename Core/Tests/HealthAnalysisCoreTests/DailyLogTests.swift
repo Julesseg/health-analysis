@@ -382,6 +382,7 @@ import Testing
                 """
             try Data(legacy.utf8).write(to: url)
             let reopened = HealthAnalysisSession(storeURL: url, today: backdated, timeZone: zone, locale: locale)
+            #expect(!reopened.needsFirstUseSetup)
             #expect(reopened.quantities.first?.startDay == day)
             #expect(reopened.logFields(on: day).first?.id == id)
             #expect(reopened.recordedQuantity(id, on: day) == 7)

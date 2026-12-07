@@ -82,7 +82,7 @@ struct AnalysisBuilder: View {
         .navigationDestination(isPresented: $showingResult) {
             if let result, let configuration {
                 AnalysisResultPage(session: $session, configuration: configuration, run: result,
-                                   editing: editing, onSave: onSave)
+                                   editing: editing, onRun: { self.result = $0 }, onSave: onSave)
             }
         }
         .sheet(item: $picker) { role in

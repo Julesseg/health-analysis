@@ -8,19 +8,21 @@ struct AnalysisResultPage: View {
     let editing: SavedAnalysis?
     let isSaved: Bool
     let onSave: (UUID) -> Void
+    let onRun: ((AnalysisRun) -> Void)?
     @State private var latest: AnalysisRun?
     @State private var phase: NumericAnalysisPhase?
     @State private var isRunning = false
     @State private var failedUpdate: [AnalysisHealthReport]?
-    @State private var saveFailed = false
+    @State private var updateFailed = false
 
     init(session: Binding<HealthAnalysisSession>, configuration: AnalysisConfiguration, run: AnalysisRun,
-         editing: SavedAnalysis? = nil, onSave: @escaping (UUID) -> Void) {
+         editing: SavedAnalysis? = nil, onRun: ((AnalysisRun) -> Void)? = nil, onSave: @escaping (UUID) -> Void) {
         _session = session
         self.configuration = configuration
         self.run = run
         self.editing = editing
         self.onSave = onSave
+        self.onRun = onRun
         isSaved = false
     }
 
@@ -30,6 +32,7 @@ struct AnalysisResultPage: View {
         run = saved.lastRun
         editing = saved
         self.onSave = onSave
+        onRun = nil
         isSaved = true
     }
 
@@ -62,7 +65,7 @@ struct AnalysisResultPage: View {
                     .disabled(isRunning)
             }
         }
-        .alert("Couldn’t save the updated result.", isPresented: $saveFailed) {
+        .alert("Couldn’t update the result. Try again.", isPresented: $updateFailed) {
             Button("OK") {}
         }
     }
@@ -75,8 +78,12 @@ struct AnalysisResultPage: View {
         Task {
             defer { phase = nil; isRunning = false }
             let update = await snapshot.runAnalysis(configuration, refresh: true) { phase = $0 }
-            if update.result.issue == .healthReadFailed, (latest ?? run)?.result.coverage != nil {
-                failedUpdate = update.result.health
+            if update.result.coverage == nil, (latest ?? run)?.result.coverage != nil {
+                if update.result.issue == .healthReadFailed {
+                    failedUpdate = update.result.health
+                } else {
+                    updateFailed = true
+                }
                 return
             }
             if isSaved, let id = editing?.id {
@@ -87,12 +94,13 @@ struct AnalysisResultPage: View {
                         try session.saveAnalysis(id: id, title: current.title, configuration: configuration, run: update)
                         latest = nil
                     } catch {
-                        saveFailed = true
+                        updateFailed = true
                     }
                     return
                 }
             }
             latest = update
+            onRun?(update)
         }
     }
 }

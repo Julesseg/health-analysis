@@ -312,11 +312,16 @@ final class HealthAnalysisUITests: XCTestCase {
         }
         capture("Adjusted Analysis Result", app)
         let estimates = app.staticTexts.matching(identifier: "analysis-effect")
-        for expected in ["-2 count/min per W", "5 count/min per min", "1 count/min per reps"] {
-            let estimate = estimates.matching(NSPredicate(format: "label == %@", expected)).firstMatch
-            if !estimate.isHittable { app.swipeUp() }
-            XCTAssertTrue(estimate.isHittable)
+        let expected: Set<String> = ["-2 count/min per W", "5 count/min per min", "1 count/min per reps"]
+        var visibleEstimates = Set<String>()
+        for page in 0..<4 {
+            for estimate in estimates.allElementsBoundByIndex where estimate.isHittable {
+                visibleEstimates.insert(estimate.label)
+            }
+            if visibleEstimates == expected || page == 3 { break }
+            app.swipeUp(velocity: .slow)
         }
+        XCTAssertEqual(visibleEstimates, expected)
         capture("Adjusted Estimates and Intervals", app)
 
         result.buttons.firstMatch.tap()

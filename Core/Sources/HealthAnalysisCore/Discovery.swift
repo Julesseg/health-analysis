@@ -86,9 +86,7 @@ extension NumericAnalysisWorker {
                              timeZone: timeZone, preparedLog: logs)
             if let effect = result.effects.max(by: { abs($0.standardizedEstimate) < abs($1.standardizedEstimate) }) {
                 let score = abs(effect.standardizedEstimate)
-                if score >= DiscoveryCandidate.minimumStrength {
-                    candidates.append(.init(input: input, output: output, effect: effect, score: score))
-                }
+                candidates.append(.init(input: input, output: output, effect: effect, score: score))
             }
             await progress(.screening(i + 1, pairsToFit.count))
         }

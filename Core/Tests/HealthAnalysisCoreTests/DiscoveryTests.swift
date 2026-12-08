@@ -65,7 +65,7 @@ struct DiscoveryTests {
         #expect(suggestion.run.result.confidence == .high)
         #expect(suggestion.run.result.coverage?.observations == 359)
         #expect(report.suggestions.count <= 3)
-        #expect(report.validatedPairs <= 8)
+        #expect(report.validatedPairs == 8)
         #expect(report.screenedPairs == 128)
         #expect(await reader.probed.count == 16)
         #expect(await reader.sampleSize == 16 * 56 * 8)
@@ -73,6 +73,19 @@ struct DiscoveryTests {
         #expect(reads.count == Set(reads).count)
         #expect(latency < .seconds(1))
         print("Discovery fixture: 16 fields × 360 days × 160 measurements; \(await reader.sampleSize) sampled; \(reads.count * 360 * 160) full readings; \(report.screenedPairs) sampled pairs; \(report.validatedPairs) full fits; elapsed \(start.duration(to: .now)); Log save/read \(latency); max 10 ms main-actor wake delay \(largestWakeDelay)")
+    }
+
+    @Test func checksWeakSampledEffectsAgainstFullHistory() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reader = DiscoveryHistory(signal: .weakRecent)
+        let session = reader.open(directory.appendingPathComponent("DailyLog.json"), variables: 2)
+        let report = await session.discover(now: reader.now)
+        #expect(report.screenedPairs == 2)
+        #expect(report.validatedPairs == 2)
+        #expect(Set(await reader.fullReads) == ["0", "1"])
+        let target = AnalysisConfiguration(inputs: [.health("0")], output: .health("1"))
+        #expect(report.suggestions.map(\.configuration) == [target])
     }
 
     @Test func rejectsAnAssociationPlantedOnlyInTheScreeningWindowAmongNullSeries() async throws {
@@ -120,7 +133,7 @@ struct DiscoveryTests {
                     if !report.suggestions.isEmpty { nullFamiliesSelected += 1 }
                 case .planted: if selected { plantedSelected += 1 }
                 case .borderline: if selected { borderlineSelected += 1 }
-                case .recentOnly: break
+                case .recentOnly, .weakRecent: break
                 }
             }
         }
@@ -133,7 +146,7 @@ struct DiscoveryTests {
 }
 
 private actor DiscoveryHistory: DiscoveryHealthReader {
-    enum Signal { case null, planted, recentOnly, borderline }
+    enum Signal { case null, planted, recentOnly, weakRecent, borderline }
     private let dependentSeed: Int?
     private let startedFullRead: (@MainActor @Sendable () -> Void)?
     private let signal: Signal
@@ -196,6 +209,7 @@ private actor DiscoveryHistory: DiscoveryHealthReader {
         switch (id, signal) {
         case (1, .planted): value = 2 * prior + 0.1 * noise
         case (1, .recentOnly) where day >= 304: value = prior
+        case (1, .weakRecent): value = day >= 304 ? 0.2 * prior + noise : 2 * prior + 0.1 * noise
         case (1, .borderline): value = 0.55 * prior + noise
         default: value = noise
         }

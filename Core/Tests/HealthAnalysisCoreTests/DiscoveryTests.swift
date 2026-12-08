@@ -4,6 +4,26 @@ import Testing
 
 @MainActor
 struct DiscoveryTests {
+    @Test func discoversWithExistingAccessWithoutRequestingMoreRecords() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reader = DiscoveryHistory(signal: .planted)
+        let catalog = ["0", "1", "visionPrescription"].map {
+            ImportedHealthVariable(identifier: $0, sampleType: $0, name: $0, unit: "m", dailySummary: .mean)
+        }
+        let session = HealthAnalysisSession(storeURL: directory.appendingPathComponent("DailyLog.json"), today: reader.now,
+                                            timeZone: .gmt, healthCatalog: catalog, healthReader: reader)
+        let report = await session.discover(now: reader.now)
+        let target = AnalysisConfiguration(inputs: [.health("0")], output: .health("1"))
+        #expect(report.suggestions.contains { $0.configuration == target })
+        #expect(Set(await reader.fullReads) == ["0", "1"])
+        #expect(await reader.authorizations.isEmpty)
+        #expect(await reader.categoryAuthorizations.isEmpty)
+
+        _ = try await session.healthSourceOptions(for: "visionPrescription", now: reader.now)
+        #expect(await reader.categoryAuthorizations == ["visionPrescription"])
+    }
+
     @Test func boundsLargeHistorySearchAndAllowsLogEditsDuringValidation() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -122,6 +142,8 @@ private actor DiscoveryHistory: DiscoveryHealthReader {
     private(set) var probed: [String] = []
     private(set) var fullReads: [String] = []
     private(set) var sampleSize = 0
+    private(set) var authorizations: [Set<String>] = []
+    private(set) var categoryAuthorizations: [String] = []
     nonisolated let now = Date(timeIntervalSince1970: 1_704_067_200 + 360 * 86_400)
 
     init(signal: Signal, readingsPerDay: Int = 1, dependentSeed: Int? = nil,
@@ -139,9 +161,10 @@ private actor DiscoveryHistory: DiscoveryHealthReader {
         return HealthAnalysisSession(storeURL: store, today: now, timeZone: .gmt, healthCatalog: catalog, healthReader: self)
     }
 
-    func authorize(_ variables: Set<String>) {}
+    func authorize(_ variables: Set<String>) { authorizations.append(variables) }
+    func authorizeCategory(_ sampleType: String) { categoryAuthorizations.append(sampleType) }
     func contributors(for sampleType: String, recentDays: DateInterval?, timeZone: TimeZone) -> HealthContributorInventory {
-        .init(contributors: [.init(contributor: source, recentDayCount: 90)])
+        .init(contributors: sampleType == "visionPrescription" ? [] : [.init(contributor: source, recentDayCount: 90)])
     }
 
     func probe(_ scope: HealthReadScope, days: [DateInterval], limitPerDay: Int) -> [HealthObservation] {

@@ -86,13 +86,16 @@ actor HealthImport {
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    func prepare(_ selection: Set<AnalysisVariable.ID>, refresh: Bool, now: Date) async -> [PreparedHealthVariable] {
+    func prepare(_ selection: Set<AnalysisVariable.ID>, refresh: Bool, now: Date,
+                 requestAuthorization: Bool = true) async -> [PreparedHealthVariable] {
         let requested = catalog.filter { selection.contains(.health($0.identifier)) }
         guard !requested.isEmpty else { return [] }
         let scopes = Dictionary(grouping: requested, by: \.sampleType).mapValues { Set($0.map(\.identifier)) }
         let authorizationFailure: HealthReadFailure?
         do {
-            try await reader.authorize(Set(requested.map(\.identifier)))
+            if requestAuthorization {
+                try await reader.authorize(Set(requested.map(\.identifier)))
+            }
             authorizationFailure = nil
         } catch {
             authorizationFailure = error as? HealthReadFailure ?? .queryFailed
@@ -102,7 +105,7 @@ actor HealthImport {
         while !Task.isCancelled, let sampleType = sampleTypes.first(where: { prepared[$0]?.version != sourceVersions[$0, default: 0] }) {
             let version = sourceVersions[sampleType, default: 0]
             let history = await prepareCategory(sampleType, fields: scopes[sampleType, default: []], refresh: refresh, now: now,
-                                                authorizationFailure: authorizationFailure)
+                                                requestAuthorization: requestAuthorization, authorizationFailure: authorizationFailure)
             prepared[sampleType] = CategoryPreparation(version: version, history: history)
         }
 
@@ -123,21 +126,13 @@ actor HealthImport {
         let categories = Dictionary(grouping: variables, by: \.sampleType)
         var results: [PreparedHealthVariable] = []
         await progress(.probing(0, categories.count))
-        guard !categories.isEmpty else { return [] }
-        let authorizationError: Error?
-        do {
-            try await reader.authorize(Set(variables.map(\.identifier)))
-            authorizationError = nil
-        } catch { authorizationError = error }
         for (index, category) in categories.keys.sorted().enumerated() {
             if Task.isCancelled { break }
             let fields = categories[category] ?? []
             var readings: [String: [HealthObservation]] = [:]
             var failure: HealthReadFailure?
             do {
-                if let authorizationError { throw authorizationError }
                 guard let reader = reader as? any DiscoveryHealthReader else { throw HealthReadFailure.unavailable }
-                try await reader.authorizeCategory(category)
                 while let change = sourceChanges[category] { _ = await change.value }
                 if let source = try await contributor(for: category, now: now) {
                     let scope = HealthReadScope(sampleType: category, contributor: source.id, fields: Set(fields.map(\.identifier)))
@@ -214,11 +209,12 @@ actor HealthImport {
     }
 
     private func prepareCategory(
-        _ sampleType: String, fields: Set<String>, refresh: Bool, now: Date, authorizationFailure: HealthReadFailure?
+        _ sampleType: String, fields: Set<String>, refresh: Bool, now: Date,
+        requestAuthorization: Bool, authorizationFailure: HealthReadFailure?
     ) async -> PreparedHealthHistory? {
         while let change = sourceChanges[sampleType] { _ = await change.value }
         var permissionFailure = authorizationFailure
-        if permissionFailure == nil {
+        if requestAuthorization && permissionFailure == nil {
             do {
                 try await reader.authorizeCategory(sampleType)
             } catch {

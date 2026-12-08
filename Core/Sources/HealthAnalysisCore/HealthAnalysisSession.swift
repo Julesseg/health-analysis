@@ -718,7 +718,7 @@ extension HealthAnalysisSession {
         guard !candidates.isEmpty, !Task.isCancelled else { return report }
         progress(.validating(0, candidates.count))
         let selection = Set(candidates.flatMap { $0.configuration.variables })
-        let histories = await healthImport?.prepare(selection, refresh: true, now: now) ?? []
+        let histories = await healthImport?.prepare(selection, refresh: true, now: now, requestAuthorization: false) ?? []
         report.unavailableCategories = unavailable.union(histories.filter { $0.failure != nil }.map(\.variable.sampleType)).count
         return await numericAnalysis.validate(candidates, variables: variables, log: log, health: histories,
                                               timeZone: calendar.timeZone, report: report, progress: progress)

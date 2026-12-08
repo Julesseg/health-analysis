@@ -377,6 +377,7 @@ private struct WeekStrip: View {
             VStack(spacing: 2) {
                 Text(date, format: .dateTime.weekday(.abbreviated))
                     .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(date, format: .dateTime.day())
                     .font(.body.weight(selected ? .bold : .regular))
                 ZStack {
@@ -390,7 +391,7 @@ private struct WeekStrip: View {
                 .frame(height: indicatorHeight)
                 .foregroundStyle(.tint)
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
             .background(selected ? Color.accentColor.opacity(0.18) : .clear, in: .capsule)
             .contentShape(.rect)
         }

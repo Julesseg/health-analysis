@@ -221,8 +221,14 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertFalse(progressFrame.isEmpty)
         XCTAssertTrue(app.frame.contains(progressFrame))
         capture("Refreshing from Coverage", app)
-        for _ in 0..<4 where !effect.isHittable { app.swipeDown() }
+        XCTAssertTrue(progress.waitForNonExistence(timeout: 15))
+        for _ in 0..<4 {
+            if effect.exists && app.frame.contains(effect.frame) && !effect.frame.isEmpty { break }
+            app.swipeDown()
+        }
         XCTAssertTrue(effect.waitForExistence(timeout: 15))
+        XCTAssertFalse(effect.frame.isEmpty)
+        XCTAssertTrue(app.frame.contains(effect.frame))
         XCTAssertTrue(effect.wait(for: \.label, toEqual: "0.1922 count/min per mg", timeout: 15))
         XCTAssertFalse(app.staticTexts["analysis-stale"].exists)
         capture("Updated Numeric Result", app)
@@ -699,11 +705,12 @@ final class HealthAnalysisUITests: XCTestCase {
         field.typeText("\n")
         capture("Invalid Entry", app)
         field.tap()
-        let delete = String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5)
-        field.typeText(delete)
+        field.typeKey("a", modifierFlags: .command)
         field.typeText("7.25")
         XCTAssertEqual(field.value as? String, "7.25")
+        XCTAssertTrue(app.staticTexts["Enter a valid number."].waitForNonExistence(timeout: 5))
         field.typeText("\n")
+        XCTAssertEqual(field.value as? String, "7.25")
         XCTAssertEqual(earlier.value as? String, "Edits saved")
         capture("Backdated Log", app)
 

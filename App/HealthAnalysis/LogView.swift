@@ -179,17 +179,24 @@ private struct LogNumberRow: View {
     var keyboard: UIKeyboardType = .numbersAndPunctuation
     let validationMessage: LocalizedStringKey
     let retry: () -> Void
+    @State private var editingText = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             label.accessibilityHidden(true)
-            TextField("Value", text: $text, prompt: assumedDefault.map(Text.init(verbatim:)) ?? Text("Enter value"))
+            TextField("Value", text: $editingText, prompt: assumedDefault.map(Text.init(verbatim:)) ?? Text("Enter value"))
                 .keyboardType(keyboard)
                 .textFieldStyle(.roundedBorder)
                 .submitLabel(.done)
                 .focused(focus, equals: id)
                 .onSubmit { focus.wrappedValue = nil }
                 .accessibilityLabel(label)
+                .onChange(of: text, initial: true) {
+                    if focus.wrappedValue != id { editingText = text }
+                }
+                .onChange(of: editingText) {
+                    if editingText != text { text = editingText }
+                }
             LogRowFeedback(
                 assumedDefault: assumedDefault.map(Text.init(verbatim:)),
                 savedValue: savedValue.map(Text.init(verbatim:)),

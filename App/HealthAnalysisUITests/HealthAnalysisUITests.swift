@@ -533,6 +533,7 @@ final class HealthAnalysisUITests: XCTestCase {
                                                unit: "count/min", dailySummary: .mean)]
         var session = HealthAnalysisSession(storeURL: store, healthCatalog: catalog, healthReader: fixture)
         fixture.seedNumericLog(in: &session)
+        try await session.requestHealthAccess()
         let caffeine = try XCTUnwrap(session.quantities.first)
         let snapshot = session
         var finished = false
@@ -580,6 +581,8 @@ final class HealthAnalysisUITests: XCTestCase {
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "1"
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_PENDING_READ"] = "1"
         app.launch()
+        app.buttons["Request Apple Health Access"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Manage access in Health")).firstMatch.waitForExistence(timeout: 5))
         app.buttons["Continue to Analysis"].tap()
         let discover = app.buttons["Discover"]
         discover.tap()

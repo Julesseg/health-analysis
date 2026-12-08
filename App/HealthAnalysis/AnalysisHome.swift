@@ -69,7 +69,7 @@ struct AnalysisHome: View {
             .navigationDestination(for: AnalysisRoute.self) { route in
                 switch route {
                 case .discover:
-                    DiscoveryView(session: session, report: discoveryReport, progress: discoveryProgress)
+                    DiscoveryView(session: session, report: $discoveryReport, progress: $discoveryProgress)
                 case .suggestion(let configuration):
                     if let suggestion = discoveryReport?.suggestions.first(where: { $0.configuration == configuration }) {
                         AnalysisResultPage(session: $session, configuration: configuration, preview: AnalysisPreview(suggestion.run), onSave: openSaved)

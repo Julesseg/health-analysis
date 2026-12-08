@@ -3,8 +3,8 @@ import SwiftUI
 
 struct DiscoveryView: View {
     let session: HealthAnalysisSession
-    let report: DiscoveryReport?
-    let progress: DiscoveryProgress?
+    @Binding var report: DiscoveryReport?
+    @Binding var progress: DiscoveryProgress?
 
     var body: some View {
         List {

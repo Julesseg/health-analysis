@@ -48,6 +48,7 @@ Use Apple Health and a personal daily log to explore associations on an iPhone 1
 
 - Discover runs only on an explicit request. It may inspect enabled categories that have never appeared in a saved analysis. It returns a short list of strong, adequately supported single-input/single-output associations worth inspecting. It may return none.
 - Keep the search responsive and bounded. It may sample stretches of history, eliminate implausible comparisons using date overlap and variation, reuse prepared series and examine a shortlist in depth. Sampling may miss patterns. Check shortlisted analyses against full eligible history and account for selection across the search. A directly requested analysis always uses full eligible history.
+- When the sampled search finds nothing, offer an explicit full-history search across supported Log and readable Health variables. Show qualifying suggestions as they arrive. Stop after two distinct variable pairs or when all comparisons have been checked. The person can stop earlier and still open or save the suggestions already shown.
 - Open a suggestion in the ordinary analysis result view. Saving it keeps the same inputs, output and editable title as a manually built question. Discard unsaved suggestions on leaving Discover. Opening the app, refreshing and logging data never start a discovery scan. V1 does not monitor new trends, run a subsequent-data assessment or maintain a passive feed.
 
 ## Progress and refresh

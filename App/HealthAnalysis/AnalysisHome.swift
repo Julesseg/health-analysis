@@ -11,6 +11,7 @@ struct AnalysisHome: View {
     @State private var attemptedOpen = false
     @State private var path: [AnalysisRoute] = []
 
+    @State private var fullSearch: FullSearchStatus?
     @State private var discoveryTask: Task<Void, Never>?
     @State private var discoveryReport: DiscoveryReport?
     @State private var discoveryProgress: DiscoveryProgress?
@@ -69,7 +70,8 @@ struct AnalysisHome: View {
             .navigationDestination(for: AnalysisRoute.self) { route in
                 switch route {
                 case .discover:
-                    DiscoveryView(session: session, report: $discoveryReport, progress: $discoveryProgress)
+                    DiscoveryView(session: session, report: $discoveryReport, progress: $discoveryProgress,
+                                  fullSearch: $fullSearch, startFullSearch: startFullSearch, stopFullSearch: stopFullSearch)
                 case .suggestion(let configuration):
                     if let suggestion = discoveryReport?.suggestions.first(where: { $0.configuration == configuration }) {
                         AnalysisResultPage(session: $session, configuration: configuration, preview: AnalysisPreview(suggestion.run), onSave: openSaved)
@@ -122,9 +124,29 @@ struct AnalysisHome: View {
         }
     }
 
+    private func startFullSearch() {
+        discoveryReport = nil
+        fullSearch = .running
+        let snapshot = session
+        discoveryTask = Task {
+            let completed = await snapshot.discoverFullHistory { partial in
+                if !Task.isCancelled { discoveryReport = partial }
+            }
+            guard !Task.isCancelled else { return }
+            discoveryReport = completed
+            fullSearch = .finished
+        }
+    }
+
+    private func stopFullSearch() {
+        discoveryTask?.cancel()
+        fullSearch = .stopped
+    }
+
     private func endDiscovery() {
         discoveryTask?.cancel()
         discoveryTask = nil
+        fullSearch = nil
         discoveryProgress = nil
         discoveryReport = nil
     }

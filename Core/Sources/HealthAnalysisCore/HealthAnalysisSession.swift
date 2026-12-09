@@ -697,6 +697,14 @@ extension HealthAnalysisSession {
 
 extension HealthAnalysisSession {
     @MainActor
+    public func discoverFullHistory(now: Date = .now,
+                                    update: @MainActor @Sendable (DiscoveryReport) -> Void = { _ in }) async -> DiscoveryReport {
+        await NumericAnalysisWorker().discoverFullHistory(logVariables: customAnalysisVariables.filter(\.supportsAnalysis),
+                                                          log: log, healthImport: healthImport, timeZone: analysisTimeZone,
+                                                          now: now, update: update)
+    }
+
+    @MainActor
     public func discover(now: Date = .now,
                          progress: @MainActor @Sendable (DiscoveryProgress) -> Void = { _ in }) async -> DiscoveryReport {
         var calendar = Calendar(identifier: .gregorian)

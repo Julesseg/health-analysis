@@ -8,6 +8,7 @@ actor AnalysisHealthFixture: DiscoveryHealthReader {
     let hasAlternateSource: Bool
     nonisolated let numericStart: Date?
     private nonisolated let adjusted: Bool
+    private nonisolated let olderHistory: Bool
     private nonisolated let categories: Bool
     private let watch = HealthContributor(id: "fixture.watch", name: "Fixture watch")
     private let phone = HealthContributor(id: "fixture.phone", name: "Fixture phone")
@@ -25,20 +26,22 @@ actor AnalysisHealthFixture: DiscoveryHealthReader {
         return AnalysisHealthFixture(
             count: count,
             hasAlternateSource: ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_ALTERNATE_SOURCE"] == "1",
-            numeric: numeric == "1" || numeric == "adjusted" || numeric == "categories",
+            numeric: numeric == "1" || numeric == "adjusted" || numeric == "categories" || numeric == "older",
             adjusted: numeric == "adjusted",
             categories: numeric == "categories",
+            olderHistory: numeric == "older",
             holdsReadForProgress: ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_PENDING_READ"] == "1"
         )
     }()
 
-    init(count: Int, hasAlternateSource: Bool, numeric: Bool, adjusted: Bool, categories: Bool, holdsReadForProgress: Bool) {
+    init(count: Int, hasAlternateSource: Bool, numeric: Bool, adjusted: Bool, categories: Bool, olderHistory: Bool = false, holdsReadForProgress: Bool) {
         self.count = count
         self.hasAlternateSource = hasAlternateSource
         self.adjusted = adjusted
         self.categories = categories
+        self.olderHistory = olderHistory
         self.holdsReadForProgress = holdsReadForProgress
-        numericStart = numeric ? Calendar.current.date(byAdding: .day, value: -Self.numericDays(for: count),
+        numericStart = numeric ? Calendar.current.date(byAdding: .day, value: -Self.numericDays(for: count) - (olderHistory ? 90 : 0),
                                                        to: Calendar.current.startOfDay(for: .now)) : nil
     }
 
@@ -132,6 +135,7 @@ actor AnalysisHealthFixture: DiscoveryHealthReader {
         let variables = adjusted
             ? [("Training load", "W"), ("Training duration", "min"), ("Training sum", "W")]
             : [("Caffeine", "mg")]
+        let olderOutput = olderHistory ? try? session.createQuantity(name: "Water", unit: "mL", defaultText: "0", effectiveDay: firstDay) : nil
         let ids = variables.compactMap { name, unit in
             try? session.createQuantity(name: name, unit: unit, defaultText: "0", effectiveDay: firstDay).id
         }
@@ -155,6 +159,9 @@ actor AnalysisHealthFixture: DiscoveryHealthReader {
             let values = adjusted ? [load, duration, load + duration] : [Self.caffeine(on: index)]
             for (id, value) in zip(ids, values) {
                 session.editQuantity(id, on: day, text: String(value))
+            }
+            if let olderOutput {
+                session.editQuantity(olderOutput.id, on: day, text: String(100 + 2 * Self.caffeine(on: index)))
             }
             if let walk, let rested {
                 let walked = !index.isMultiple(of: 2)

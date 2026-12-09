@@ -1,26 +1,51 @@
 import HealthAnalysisCore
 import SwiftUI
 
+enum FullSearchStatus { case running, stopped, finished }
+
 struct DiscoveryView: View {
     let session: HealthAnalysisSession
     @Binding var report: DiscoveryReport?
     @Binding var progress: DiscoveryProgress?
 
+    @Binding var fullSearch: FullSearchStatus?
+    let startFullSearch: () -> Void
+    let stopFullSearch: () -> Void
+
     var body: some View {
         List {
-            if let report {
+            if fullSearch != nil || report != nil {
+                if fullSearch == .running {
+                    if let category = report?.readingCategory {
+                        ProgressView("Reading \(category)")
+                    } else {
+                        ProgressView("Searching full history")
+                    }
+                    Button("Stop Search", action: stopFullSearch)
+                } else if fullSearch == .stopped {
+                    Text("Search stopped.")
+                }
                 Section {
-                    if report.suggestions.isEmpty {
+                    if let report, report.suggestions.isEmpty, fullSearch != .running, fullSearch != .stopped {
                         Text("No strong associations found.")
                     }
-                    ForEach(report.suggestions) { suggestion in
+                    ForEach(report?.suggestions ?? []) { suggestion in
                         NavigationLink(session.defaultAnalysisTitle(for: suggestion.configuration),
                                        value: AnalysisRoute.suggestion(suggestion.configuration))
                     }
+                    if fullSearch == nil, report?.suggestions.isEmpty == true {
+                        Button("Search Full History", action: startFullSearch)
+                        Text("Check all available comparisons until two associations are found. You can stop at any time.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 } footer: {
-                    Text("Screened \(report.screenedPairs) comparisons and checked \(report.validatedPairs) on full history. A sampled search can miss patterns.")
+                    if fullSearch != nil {
+                        Text("Checked \(report?.validatedPairs ?? 0) comparisons on full history.")
+                    } else if let report {
+                        Text("Screened \(report.screenedPairs) comparisons and checked \(report.validatedPairs) on full history. A sampled search can miss patterns.")
+                    }
                 }
-                if report.unavailableCategories > 0 {
+                if let report, report.unavailableCategories > 0 {
                     Text("Couldn’t read \(report.unavailableCategories) Health categories.")
                 }
             } else {

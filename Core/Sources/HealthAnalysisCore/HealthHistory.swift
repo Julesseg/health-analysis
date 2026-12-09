@@ -237,6 +237,11 @@ public actor HealthHistory {
         }
     }
 
+    static func discoveryHistory(_ batch: HealthReadBatch, scope: HealthReadScope, now: Date) -> PreparedHealthHistory {
+        var snapshot = Snapshot()
+        return snapshot.reconcile(batch, scope: scope, readAt: now)
+    }
+
     private struct ActiveRead {
         let scope: HealthReadScope
         let task: Task<PreparedHealthHistory, Never>

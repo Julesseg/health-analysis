@@ -13,6 +13,7 @@ public struct DiscoverySuggestion: Identifiable, Sendable {
 public struct DiscoveryReport: Sendable {
     public fileprivate(set) var suggestions: [DiscoverySuggestion] = []
     public internal(set) var unavailableCategories = 0
+    public fileprivate(set) var readingCategory: String?
     public internal(set) var screenedPairs = 0
     public fileprivate(set) var validatedPairs = 0
 }
@@ -99,13 +100,7 @@ extension NumericAnalysisWorker {
         let selections = Set(candidates.flatMap { $0.configuration.variables })
         let logs = summarizeLog(log, ids: Set(selections.compactMap(\.logID)))
         let measured = Dictionary(uniqueKeysWithValues: health.map { ($0.id, $0) })
-        let inputs = variables.map { variable in
-            let levels = Double(variable.categoryOptions?.count ?? variable.ratingLevels?.count ?? 0)
-            return max(1, levels * (levels - 1) / 2)
-        }
-        let outputs = variables.map { Double(max(1, $0.categoryOptions?.count ?? 0)) }
-        let contrasts = inputs.reduce(0, +) * outputs.reduce(0, +) - zip(inputs, outputs).reduce(0) { $0 + $1.0 * $1.1 }
-        let multiplier = sqrt(2 * Foundation.log(2 * max(1, contrasts) / 0.05)) / 1.96
+        let multiplier = discoveryMultiplier(variables)
         var ranked: [(DiscoverySuggestion, Double)] = []
         var report = report
         for candidate in candidates {
@@ -121,17 +116,105 @@ extension NumericAnalysisWorker {
                   effect.categoryComparison?.reference.id == candidate.effect.categoryComparison?.reference.id,
                   effect.ratingComparison == candidate.effect.ratingComparison,
                   effect.estimate.sign == candidate.effect.estimate.sign else { continue }
-            let estimate = effect.standardizedEstimate
-            let interval = effect.standardizedInterval
-            let width = max(estimate - interval.lowerBound, interval.upperBound - estimate)
-            let strength = abs(estimate) - multiplier * width
+            let strength = discoveryStrength(effect, multiplier: multiplier)
             guard strength >= DiscoveryCandidate.minimumStrength else { continue }
-            var revisions: [UUID: UUID] = [:]
-            for case .log(let id) in configuration.variables { revisions[id] = log?.analysisRevisions?[id] }
-            let run = AnalysisRun(result: result, completedAt: .now, logRevisions: revisions)
-            ranked.append((.init(configuration: configuration, run: run), strength))
+            ranked.append((suggestion(configuration, result: result, log: log), strength))
         }
         report.suggestions = ranked.sorted { $0.1 > $1.1 }.prefix(3).map(\.0)
+        return report
+    }
+
+    private func discoveryMultiplier(_ variables: [AnalysisVariable]) -> Double {
+        let inputs = variables.map { variable in
+            let levels = Double(variable.categoryOptions?.count ?? variable.ratingLevels?.count ?? 0)
+            return max(1, levels * (levels - 1) / 2)
+        }
+        let outputs = variables.map { Double(max(1, $0.categoryOptions?.count ?? 0)) }
+        let contrasts = inputs.reduce(0, +) * outputs.reduce(0, +) - zip(inputs, outputs).reduce(0) { $0 + $1.0 * $1.1 }
+        return sqrt(2 * Foundation.log(2 * max(1, contrasts) / 0.05)) / 1.96
+    }
+
+    private func discoveryStrength(_ effect: NumericAnalysisEffect, multiplier: Double) -> Double {
+        let estimate = effect.standardizedEstimate
+        let interval = effect.standardizedInterval
+        let width = max(estimate - interval.lowerBound, interval.upperBound - estimate)
+        return abs(estimate) - multiplier * width
+    }
+
+    private func suggestion(_ configuration: AnalysisConfiguration, result: NumericAnalysisResult, log: DailyLog?) -> DiscoverySuggestion {
+        var revisions: [UUID: UUID] = [:]
+        for case .log(let id) in configuration.variables { revisions[id] = log?.analysisRevisions?[id] }
+        let run = AnalysisRun(result: result, completedAt: .now, logRevisions: revisions)
+        return DiscoverySuggestion(configuration: configuration, run: run)
+    }
+
+    func discoverFullHistory(logVariables: [AnalysisVariable], log: DailyLog?, healthImport: HealthImport?, timeZone: TimeZone,
+                             now: Date, update: @MainActor @Sendable (DiscoveryReport) -> Void) async -> DiscoveryReport {
+        let imported = (healthImport?.catalog ?? []).filter { $0.analysisVariable.supportsAnalysis }
+        let multiplier = discoveryMultiplier(logVariables + imported.map(\.analysisVariable))
+        let logs = summarizeLog(log, ids: Set(logVariables.compactMap(\.id.logID)))
+        var seen: [AnalysisVariable] = []
+        var series: [AnalysisVariable.ID: Series] = [:]
+        var reports: [AnalysisVariable.ID: AnalysisHealthReport] = [:]
+        var report = DiscoveryReport()
+
+        func compare(_ variable: AnalysisVariable, daily: Series, health: PreparedHealthVariable?, on worker: isolated NumericAnalysisWorker) async {
+            series[variable.id] = daily
+            for other in seen {
+                for (input, output) in [(other, variable), (variable, other)] {
+                    guard !Task.isCancelled, report.suggestions.count < 2 else { return }
+                    let result: NumericAnalysisResult
+                    if let health, other.isClockTime {
+                        result = worker.run(inputs: [input], output: output, log: nil, health: [health], timeZone: timeZone, preparedLog: logs)
+                    } else {
+                        let selected = [input, output].compactMap { reports[$0.id] }
+                        result = worker.fit(inputs: [input], output: output, series: series, healthReports: selected, timeZone: timeZone)
+                    }
+                    guard !Task.isCancelled else { return }
+                    report.validatedPairs += 1
+                    let qualifies = (result.confidence == .high || result.confidence == .moderate) && result.effects.contains {
+                        worker.discoveryStrength($0, multiplier: multiplier) >= DiscoveryCandidate.minimumStrength
+                    }
+                    if qualifies {
+                        report.suggestions.append(worker.suggestion(.init(inputs: [input.id], output: output.id), result: result, log: log))
+                    }
+                    await update(report)
+                    if qualifies { break }
+                }
+            }
+            seen.append(variable)
+        }
+
+        for variable in logVariables {
+            guard !Task.isCancelled, report.suggestions.count < 2 else { return report }
+            if let id = variable.id.logID, let daily = logs[id] {
+                await compare(variable, daily: daily, health: nil, on: self)
+            }
+        }
+        guard let healthImport else { return report }
+        let categories = Dictionary(grouping: imported, by: \.sampleType)
+        for category in categories.keys.sorted() {
+            guard !Task.isCancelled, report.suggestions.count < 2 else { return report }
+            do {
+                let categoryFields = categories[category] ?? []
+                report.readingCategory = categoryFields.first?.categoryName
+                await update(report)
+                guard !Task.isCancelled else { return report }
+                let fields = try await healthImport.fullDiscoveryHistory(for: category, fields: categoryFields, now: now)
+                report.readingCategory = nil
+                for field in fields {
+                    guard !Task.isCancelled, report.suggestions.count < 2 else { return report }
+                    let daily = preparedHealthSeries(field, timeZone: timeZone)
+                    reports[field.id] = AnalysisHealthReport(field)
+                    await compare(field.variable.analysisVariable, daily: daily, health: field, on: self)
+                }
+            } catch {
+                guard !Task.isCancelled else { return report }
+                report.readingCategory = nil
+                report.unavailableCategories += 1
+                await update(report)
+            }
+        }
         return report
     }
 }

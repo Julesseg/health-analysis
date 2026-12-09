@@ -4,6 +4,101 @@ import Testing
 
 @MainActor
 struct DiscoveryTests {
+    @Test func fullSearchStreamsOlderAssociationsAndStopsBeforeReadingTheNextCategory() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reader = DiscoveryHistory(signal: .olderOnly)
+        let session = reader.open(directory.appendingPathComponent("DailyLog.json"), variables: 4)
+        let ordinary = await session.discover(now: reader.now)
+        #expect(ordinary.suggestions.isEmpty)
+        #expect(await reader.fullReads.isEmpty)
+
+        var published: [AnalysisConfiguration] = []
+        let result = await session.discoverFullHistory(now: reader.now) { partial in
+            if partial.suggestions.count > published.count {
+                #expect(partial.suggestions.count == published.count + 1)
+                published = partial.suggestions.map(\.configuration)
+            }
+        }
+        let targets = ["1", "2"].map { AnalysisConfiguration(inputs: [.health("0")], output: .health($0)) }
+        #expect(published == targets)
+        #expect(result.suggestions.map(\.configuration) == targets)
+        #expect(await reader.fullReads == ["0", "1", "2"])
+        #expect(await reader.authorizations.isEmpty)
+        #expect(await reader.categoryAuthorizations.isEmpty)
+        let first = try #require(result.suggestions.first)
+        let saved = try await session.saveAnalysis(title: "Older association", configuration: first.configuration, run: first.run)
+        #expect(session.savedAnalyses?.first { $0.id == saved }?.lastRun?.result.confidence == .high)
+    }
+
+    @Test func stoppingFullSearchKeepsThePublishedResultAndSkipsFurtherReads() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reader = DiscoveryHistory(signal: .olderOnly)
+        let session = reader.open(directory.appendingPathComponent("DailyLog.json"), variables: 4)
+        let search = Task {
+            await session.discoverFullHistory(now: reader.now) { partial in
+                if !partial.suggestions.isEmpty { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        let result = await search.value
+        #expect(result.suggestions.count == 1)
+        #expect(await reader.fullReads == ["0", "1"])
+    }
+
+    @Test func oppositeDirectionsOfAnOlderLogAssociationUseOneResultSlot() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        var session = HealthAnalysisSession(storeURL: directory.appendingPathComponent("DailyLog.json"), today: now, timeZone: .gmt)
+        let first = now.addingTimeInterval(-190 * 86_400)
+        let start = LogDay(first, timeZone: .gmt)
+        let caffeine = try session.createQuantity(name: "Caffeine", unit: "mg", defaultText: "0", effectiveDay: start)
+        let water = try session.createQuantity(name: "Water", unit: "mL", defaultText: "0", effectiveDay: start)
+        for i in 0..<100 {
+            let day = LogDay(first.addingTimeInterval(Double(i * 86_400)), timeZone: .gmt)
+            let value = i % 5 * 10
+            session.editQuantity(caffeine.id, on: day, text: String(value))
+            session.editQuantity(water.id, on: day, text: String(100 + 2 * value))
+        }
+        let recent = await session.discover(now: now)
+        #expect(recent.suggestions.isEmpty)
+        let full = await session.discoverFullHistory(now: now)
+        #expect(full.suggestions.count == 1)
+        #expect(full.suggestions.first?.run.result.coverage?.observations == 100)
+    }
+
+    @Test func stoppingDuringAFullHistoryReadCancelsTheReader() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (started, reading) = AsyncStream<Void>.makeStream()
+        var readCancelled = false
+        let reader = DiscoveryHistory(signal: .olderOnly) {
+            reading.yield(())
+            reading.finish()
+            defer { readCancelled = Task.isCancelled }
+            try await Task.sleep(for: .seconds(10))
+        }
+        let session = reader.open(directory.appendingPathComponent("DailyLog.json"), variables: 4)
+        let search = Task { await session.discoverFullHistory(now: reader.now) }
+        for await _ in started { search.cancel() }
+        let report = await search.value
+        #expect(readCancelled)
+        #expect(report.validatedPairs == 0)
+        #expect(await reader.fullReads == ["0"])
+    }
+
+    @Test func fullSearchExhaustsUnrelatedHistoriesWithoutSuggestingThem() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reader = DiscoveryHistory(signal: .null)
+        let session = reader.open(directory.appendingPathComponent("DailyLog.json"), variables: 13)
+        let report = await session.discoverFullHistory(now: reader.now)
+        #expect(report.validatedPairs == 13 * 12)
+        #expect(report.suggestions.isEmpty)
+        #expect(await reader.fullReads.count == 13)
+    }
+
     @Test func discoversWithExistingAccessWithoutRequestingMoreRecords() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -133,7 +228,7 @@ struct DiscoveryTests {
                     if !report.suggestions.isEmpty { nullFamiliesSelected += 1 }
                 case .planted: if selected { plantedSelected += 1 }
                 case .borderline: if selected { borderlineSelected += 1 }
-                case .recentOnly, .weakRecent: break
+                case .recentOnly, .weakRecent, .olderOnly: break
                 }
             }
         }
@@ -146,9 +241,9 @@ struct DiscoveryTests {
 }
 
 private actor DiscoveryHistory: DiscoveryHealthReader {
-    enum Signal { case null, planted, recentOnly, weakRecent, borderline }
+    enum Signal { case null, planted, recentOnly, weakRecent, borderline, olderOnly }
     private let dependentSeed: Int?
-    private let startedFullRead: (@MainActor @Sendable () -> Void)?
+    private let startedFullRead: (@MainActor @Sendable () async throws -> Void)?
     private let signal: Signal
     private let readingsPerDay: Int
     private let source = HealthContributor(id: "fixture", name: "Fixture")
@@ -160,7 +255,7 @@ private actor DiscoveryHistory: DiscoveryHealthReader {
     nonisolated let now = Date(timeIntervalSince1970: 1_704_067_200 + 360 * 86_400)
 
     init(signal: Signal, readingsPerDay: Int = 1, dependentSeed: Int? = nil,
-         startedFullRead: (@MainActor @Sendable () -> Void)? = nil) {
+         startedFullRead: (@MainActor @Sendable () async throws -> Void)? = nil) {
         self.startedFullRead = startedFullRead
         self.dependentSeed = dependentSeed
         self.signal = signal
@@ -182,6 +277,7 @@ private actor DiscoveryHistory: DiscoveryHealthReader {
 
     func probe(_ scope: HealthReadScope, days: [DateInterval], limitPerDay: Int) -> [HealthObservation] {
         probed.append(scope.sampleType)
+        if signal == .olderOnly { return [] }
         let sample = days.flatMap { day in
             points(scope.sampleType, day: 360 + Int(day.start.timeIntervalSince(now) / 86_400),
                    count: min(limitPerDay, readingsPerDay))
@@ -190,10 +286,10 @@ private actor DiscoveryHistory: DiscoveryHealthReader {
         return sample
     }
 
-    func read(_ scope: HealthReadScope) async -> HealthReadBatch {
+    func read(_ scope: HealthReadScope) async throws -> HealthReadBatch {
         fullReads.append(scope.sampleType)
         var observations = points(scope.sampleType, day: 0, count: readingsPerDay)
-        if fullReads.count == 1 { await startedFullRead?() }
+        if fullReads.count == 1 { try await startedFullRead?() }
         observations.reserveCapacity(360 * readingsPerDay)
         for day in 1..<360 {
             observations += points(scope.sampleType, day: day, count: readingsPerDay)
@@ -207,6 +303,7 @@ private actor DiscoveryHistory: DiscoveryHealthReader {
         let prior = series(0, day: day - 1)
         let value: Double
         switch (id, signal) {
+        case (1, .olderOnly), (2, .olderOnly): value = 2 * prior + 0.1 * noise
         case (1, .planted): value = 2 * prior + 0.1 * noise
         case (1, .recentOnly) where day >= 304: value = prior
         case (1, .weakRecent): value = day >= 304 ? 0.2 * prior + noise : 2 * prior + 0.1 * noise
@@ -214,6 +311,7 @@ private actor DiscoveryHistory: DiscoveryHealthReader {
         default: value = noise
         }
         let start = now.addingTimeInterval(Double((day - 360) * 86_400 + 32_400))
+        if signal == .olderOnly && day >= 304 { return [] }
         return (0..<count).map { offset in
             let time = start.addingTimeInterval(Double(offset))
             return .init(variable: field, record: UUID(), start: time, end: time, contributor: source, value: .quantity(value, unit: "m"))

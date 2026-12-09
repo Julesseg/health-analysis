@@ -572,6 +572,31 @@ final class HealthAnalysisUITests: XCTestCase {
     #endif
 
     @MainActor
+    func testStopsFullHistorySearchAndOpensItsFirstResult() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "100000"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "older"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_PENDING_READ"] = "1"
+        app.launch()
+        app.buttons["Request Apple Health Access"].tap()
+        app.buttons["Continue to Analysis"].tap()
+        app.buttons["Discover"].tap()
+        let fullSearch = app.buttons["Search Full History"]
+        XCTAssertTrue(fullSearch.waitForExistence(timeout: 20))
+        fullSearch.tap()
+        let result = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Caffeine", "Water")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 20), app.debugDescription)
+        app.buttons["Stop Search"].tap()
+        XCTAssertTrue(app.staticTexts["Search stopped."].exists)
+        result.tap()
+        XCTAssertTrue(app.navigationBars["Analysis Result"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Save"].exists)
+    }
+
+    @MainActor
     func testDiscoversAndSavesAFullHistorySuggestionWhileLogStaysAvailable() {
         continueAfterFailure = false
         let app = XCUIApplication()

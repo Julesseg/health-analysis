@@ -262,18 +262,43 @@ actor HealthImport {
 
     private func availableContributors(for sampleType: String, rankAt now: Date?) async throws -> HealthContributorInventory {
         if let active = loadingInventories[sampleType] { return try await active.value }
-        let interval = now.map { now in
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = timeZone
-            let today = calendar.startOfDay(for: now)
-            let start = calendar.date(byAdding: .day, value: -89, to: today) ?? today
-            return DateInterval(start: start, end: now)
-        }
+        let interval = rankingInterval(at: now)
         let task = Task {
             defer { loadingInventories[sampleType] = nil }
             return try await reader.contributors(for: sampleType, recentDays: interval, timeZone: timeZone)
         }
         loadingInventories[sampleType] = task
         return try await task.value
+    }
+
+    private func rankingInterval(at now: Date?) -> DateInterval? {
+        now.map { now in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let today = calendar.startOfDay(for: now)
+            let start = calendar.date(byAdding: .day, value: -89, to: today) ?? today
+            return DateInterval(start: start, end: now)
+        }
+    }
+
+    func fullDiscoveryHistory(for category: String, fields: [ImportedHealthVariable], now: Date) async throws -> [PreparedHealthVariable] {
+        let source: HealthContributor?
+        if let selected = try selectedContributor(for: category) {
+            source = selected
+        } else {
+            let inventory = try await reader.contributors(for: category, recentDays: rankingInterval(at: now), timeZone: timeZone)
+            try Task.checkCancellation()
+            source = try resolveContributor(for: category, from: inventory)
+        }
+        guard let source else { return [] }
+        let scope = HealthReadScope(sampleType: category, contributor: source.id, fields: Set(fields.map(\.identifier)))
+        let batch = try await reader.read(scope)
+        try Task.checkCancellation()
+        let history = HealthHistory.discoveryHistory(batch, scope: scope, now: now)
+        return fields.compactMap { field in
+            guard let measurements = history.series[field.identifier], !measurements.isEmpty else { return nil }
+            return PreparedHealthVariable(variable: field, measurements: measurements, status: .available,
+                                          lastSuccessfulRead: now, revision: nil)
+        }
     }
 }

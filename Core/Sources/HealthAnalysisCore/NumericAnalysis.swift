@@ -226,6 +226,12 @@ actor NumericAnalysisWorker {
                 series[item.id] = preparedHealthSeries(item, timeZone: timeZone)
             }
         }
+        return fit(inputs: inputs, output: output, series: series, healthReports: healthReports, timeZone: timeZone)
+    }
+
+    func fit(inputs: [AnalysisVariable], output: AnalysisVariable, series: [AnalysisVariable.ID: Series],
+             healthReports: [AnalysisHealthReport], timeZone: TimeZone) -> NumericAnalysisResult {
+        let variables = inputs + [output]
         let outputSeries = series[output.id]?.asOutput ?? [:]
         var rows: [NumericAnalysisExport.Row] = []
         var withDefaults = 0

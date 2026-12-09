@@ -206,9 +206,7 @@ final class HealthAnalysisUITests: XCTestCase {
         let aligned = app.descendants(matching: .any).matching(identifier: "analysis-observations").firstMatch
         XCTAssertEqual(aligned.value as? String, "100")
         capture("Numeric Analysis Result", app)
-        app.swipeUp()
-        let chart = app.descendants(matching: .any).matching(identifier: "analysis-chart").firstMatch
-        for _ in 0..<3 where !chart.isHittable { app.swipeUp() }
+        let chart = revealResultChart(in: app)
         XCTAssertEqual(chart.label, "Observed days and fitted association for Caffeine (mg) and Resting heart rate (count/min)")
         XCTAssertTrue((chart.value as? String ?? "").contains("0.2 count/min per mg"))
         capture("Observed and Fitted Association", app)
@@ -490,9 +488,7 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertTrue(interval.exists)
         capture("Ordered Rating Result", app)
 
-        let chart = app.descendants(matching: .any).matching(identifier: "analysis-chart").firstMatch
-        for _ in 0..<4 where !chart.isHittable { app.swipeUp() }
-        XCTAssertTrue(chart.isHittable, app.debugDescription)
+        let chart = revealResultChart(in: app)
         XCTAssertEqual(chart.label, "Observed ratings for Daily energy and Daily recovery")
         XCTAssertEqual(chart.value as? String, "Daily energy levels, Low, Steady, and High. Daily recovery levels, Rough, Fair, and Restored.")
         capture("Ordered Rating Chart", app)
@@ -505,6 +501,20 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertEqual(issue.label, "Too little rating variation in Mood stability.")
         XCTAssertFalse(effect.exists)
         capture("Sparse Rating Result", app)
+    }
+
+    @MainActor
+    private func revealResultChart(in app: XCUIApplication) -> XCUIElement {
+        let chart = app.descendants(matching: .any).matching(identifier: "analysis-chart").firstMatch
+        for _ in 0..<8 {
+            if chart.exists && chart.isHittable { return chart }
+            let above = chart.exists && !chart.frame.isEmpty && chart.frame.midY < app.frame.midY
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.85 : 0.35))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(chart.isHittable, app.debugDescription)
+        return chart
     }
 
     @MainActor
@@ -727,8 +737,12 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertEqual(field.placeholderValue, "0")
         XCTAssertEqual(earlier.value as? String, "No saved edits")
         field.tap()
-        field.typeText("12.5.")
-        XCTAssertTrue(app.staticTexts["Enter a valid number."].exists)
+        field.typeText("12.5")
+        let decimalEntered = NSPredicate(format: "value == %@", "12.5")
+        expectation(for: decimalEntered, evaluatedWith: field)
+        waitForExpectations(timeout: 5)
+        field.typeKey(".", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Enter a valid number."].waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "12.5.")
         field.typeText("\n")
         capture("Invalid Entry", app)
@@ -791,12 +805,12 @@ final class HealthAnalysisUITests: XCTestCase {
         let historicalDefault = app.switches["Apply to Earlier Dates"]
         XCTAssertEqual(historicalDefault.value as? String, "0")
         capture("Default Effective Date", app)
+        historicalDefault.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(historicalDefault.value as? String, "1")
         let editingDefault = app.textFields["Default value"]
         editingDefault.tap()
         editingDefault.typeText(XCUIKeyboardKey.delete.rawValue + "10")
         editingDefault.typeText("\n")
-        historicalDefault.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        XCTAssertEqual(historicalDefault.value as? String, "1")
         capture("Earlier Default Effective Date", app)
         app.buttons["Save"].tap()
         XCTAssertTrue(caffeine.waitForExistence(timeout: 5))

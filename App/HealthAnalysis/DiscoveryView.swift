@@ -30,8 +30,15 @@ struct DiscoveryView: View {
                         Text("No strong associations found.")
                     }
                     ForEach(report?.suggestions ?? []) { suggestion in
-                        NavigationLink(session.defaultAnalysisTitle(for: suggestion.configuration),
-                                       value: AnalysisRoute.suggestion(suggestion.configuration))
+                        let question = suggestion.configuration
+                        let title = session.defaultAnalysisTitle(for: question)
+                        NavigationLink(value: AnalysisRoute.suggestion(question)) {
+                            if question.supportsSameDay, question.timing == .ordered {
+                                Text("\(title) (previous day)")
+                            } else {
+                                Text(title)
+                            }
+                        }
                     }
                     if fullSearch == nil, report?.suggestions.isEmpty == true {
                         Button("Search Full History", action: startFullSearch)

@@ -194,7 +194,7 @@ actor NumericAnalysisWorker {
 
     func run(
         inputs: [AnalysisVariable], output: AnalysisVariable, log: DailyLog?, health: [PreparedHealthVariable], timeZone: TimeZone,
-        preparedLog: [UUID: Series]? = nil
+        timing: AnalysisTiming = .ordered, preparedLog: [UUID: Series]? = nil
     ) -> NumericAnalysisResult {
         guard !Task.isCancelled else { return .init(inputs: inputs, output: output, issue: .cancelled) }
         let healthReports = health.map(AnalysisHealthReport.init)
@@ -226,11 +226,11 @@ actor NumericAnalysisWorker {
                 series[item.id] = preparedHealthSeries(item, timeZone: timeZone)
             }
         }
-        return fit(inputs: inputs, output: output, series: series, healthReports: healthReports, timeZone: timeZone)
+        return fit(inputs: inputs, output: output, series: series, healthReports: healthReports, timeZone: timeZone, timing: timing)
     }
 
     func fit(inputs: [AnalysisVariable], output: AnalysisVariable, series: [AnalysisVariable.ID: Series],
-             healthReports: [AnalysisHealthReport], timeZone: TimeZone) -> NumericAnalysisResult {
+             healthReports: [AnalysisHealthReport], timeZone: TimeZone, timing: AnalysisTiming) -> NumericAnalysisResult {
         let variables = inputs + [output]
         let outputSeries = series[output.id]?.asOutput ?? [:]
         var rows: [NumericAnalysisExport.Row] = []
@@ -244,6 +244,13 @@ actor NumericAnalysisWorker {
             var confirmed = observed.confirmedDefault
             for (index, input) in inputs.enumerated() {
                 guard let inputSeries = series[input.id] else { continue }
+                if timing == .sameDay {
+                    guard let value = inputSeries.asOutput[day] else { continue }
+                    matchingDays[index] += 1
+                    row.append(value.value)
+                    inputDays.append(day)
+                    continue
+                }
                 let inputDay: LogDay
                 if output.isClockTime && input.isClockTime {
                     guard let end = observed.clock, let start = inputSeries.asOutput[day]?.clock,
@@ -296,7 +303,7 @@ actor NumericAnalysisWorker {
         }
         func export(confidence: AnalysisConfidence, issue: NumericAnalysisResult.Issue? = nil,
                     evidence: NumericAnalysisExport.Evidence? = nil, fit: NumericRegression.Fit? = nil) -> NumericAnalysisExport {
-            .init(timeZone: timeZone.identifier, inputs: inputs.map(NumericAnalysisExport.Variable.init),
+            .init(timing: timing, timeZone: timeZone.identifier, inputs: inputs.map(NumericAnalysisExport.Variable.init),
                   output: .init(output), rows: rows, coverage: coverage, confidence: confidence, issue: issue,
                   evidence: evidence, estimatesInInputOrder: fit?.effects.map {
                       .init(slope: $0.estimate, lower95: $0.interval.lowerBound, upper95: $0.interval.upperBound,

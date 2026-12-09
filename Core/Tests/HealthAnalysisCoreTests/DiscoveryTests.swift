@@ -31,6 +31,43 @@ struct DiscoveryTests {
         #expect(session.savedAnalyses?.first { $0.id == saved }?.lastRun?.result.confidence == .high)
     }
 
+    @Test func sameDayHealthAssociationSurvivesSavingReopeningAndRefreshing() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let reader = DiscoveryHistory(signal: .sameDay)
+        let session = reader.open(store, variables: 2)
+        let quick = await session.discover(now: reader.now)
+        let full = await session.discoverFullHistory(now: reader.now)
+        let question = AnalysisConfiguration(inputs: [.health("0")], output: .health("1"), timing: .sameDay)
+        #expect(quick.suggestions.map(\.configuration) == [question])
+        #expect(full.suggestions.map(\.configuration) == [question])
+        let suggestion = try #require(full.suggestions.first)
+        let id = try await session.saveAnalysis(title: "Daily values", configuration: question, run: suggestion.run)
+        let reopened = reader.open(store, variables: 2)
+        await reopened.openSavedAnalyses()
+        #expect(reopened.savedAnalyses?.first?.configuration == question)
+        await reopened.refreshSavedAnalysis(id)
+        let refreshed = try #require(reopened.savedAnalyses?.first?.lastRun)
+        #expect(refreshed.completedAt > suggestion.run.completedAt)
+        #expect(refreshed.result.coverage?.observations == 360)
+        #expect(abs(try #require(refreshed.result.effects.first).estimate - 2) < 1e-8)
+        let data = try #require(refreshed.result.export).jsonData()
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json["timing"] as? String == "sameDay")
+        let rows = try #require(json["rows"] as? [[String: Any]])
+        #expect(rows.count == 360)
+        #expect(rows.allSatisfy { ($0["inputDay"] as? NSDictionary)?.isEqual($0["outputDay"]) == true })
+        let legacy = try JSONSerialization.jsonObject(with: JSONEncoder().encode(question)) as? [String: Any] ?? [:]
+        let previous = try JSONDecoder().decode(AnalysisConfiguration.self, from: JSONSerialization.data(withJSONObject: legacy.filter { $0.key != "timing" }))
+        #expect(previous == AnalysisConfiguration(inputs: question.inputs, output: question.output))
+        let orderedRun = await reopened.runAnalysis(previous)
+        #expect(orderedRun.result.coverage?.observations == 359)
+        await #expect(throws: SavedAnalysisError.resultMismatch) {
+            try await reopened.saveAnalysis(title: "Different days", configuration: previous, run: refreshed)
+        }
+    }
+
     @Test func stoppingFullSearchKeepsThePublishedResultAndSkipsFurtherReads() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -94,7 +131,7 @@ struct DiscoveryTests {
         let reader = DiscoveryHistory(signal: .null)
         let session = reader.open(directory.appendingPathComponent("DailyLog.json"), variables: 13)
         let report = await session.discoverFullHistory(now: reader.now)
-        #expect(report.validatedPairs == 13 * 12)
+        #expect(report.validatedPairs == 13 * 12 + 13 * 12 / 2)
         #expect(report.suggestions.isEmpty)
         #expect(await reader.fullReads.count == 13)
     }
@@ -176,8 +213,8 @@ struct DiscoveryTests {
         let reader = DiscoveryHistory(signal: .weakRecent)
         let session = reader.open(directory.appendingPathComponent("DailyLog.json"), variables: 2)
         let report = await session.discover(now: reader.now)
-        #expect(report.screenedPairs == 2)
-        #expect(report.validatedPairs == 2)
+        #expect(report.screenedPairs == 3)
+        #expect(report.validatedPairs == 3)
         #expect(Set(await reader.fullReads) == ["0", "1"])
         let target = AnalysisConfiguration(inputs: [.health("0")], output: .health("1"))
         #expect(report.suggestions.map(\.configuration) == [target])
@@ -228,7 +265,7 @@ struct DiscoveryTests {
                     if !report.suggestions.isEmpty { nullFamiliesSelected += 1 }
                 case .planted: if selected { plantedSelected += 1 }
                 case .borderline: if selected { borderlineSelected += 1 }
-                case .recentOnly, .weakRecent, .olderOnly: break
+                case .sameDay, .recentOnly, .weakRecent, .olderOnly: break
                 }
             }
         }
@@ -241,7 +278,7 @@ struct DiscoveryTests {
 }
 
 private actor DiscoveryHistory: DiscoveryHealthReader {
-    enum Signal { case null, planted, recentOnly, weakRecent, borderline, olderOnly }
+    enum Signal { case sameDay, null, planted, recentOnly, weakRecent, borderline, olderOnly }
     private let dependentSeed: Int?
     private let startedFullRead: (@MainActor @Sendable () async throws -> Void)?
     private let signal: Signal
@@ -304,6 +341,7 @@ private actor DiscoveryHistory: DiscoveryHealthReader {
         let value: Double
         switch (id, signal) {
         case (1, .olderOnly), (2, .olderOnly): value = 2 * prior + 0.1 * noise
+        case (1, .sameDay): value = 2 * series(0, day: day)
         case (1, .planted): value = 2 * prior + 0.1 * noise
         case (1, .recentOnly) where day >= 304: value = prior
         case (1, .weakRecent): value = day >= 304 ? 0.2 * prior + noise : 2 * prior + 0.1 * noise

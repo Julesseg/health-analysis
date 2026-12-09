@@ -1,14 +1,31 @@
 import Foundation
 import Observation
 
+public enum AnalysisTiming: String, Codable, Sendable {
+    case ordered, sameDay
+}
+
 public struct AnalysisConfiguration: Codable, Hashable, Sendable {
     public let inputs: Set<AnalysisVariable.ID>
     public let output: AnalysisVariable.ID
+    public let timing: AnalysisTiming
+    public var supportsSameDay: Bool {
+        guard inputs.count == 1, let input = inputs.first, case .health = input, case .health = output else { return false }
+        return input != output
+    }
     public var variables: Set<AnalysisVariable.ID> { inputs.union([output]) }
 
-    public init(inputs: Set<AnalysisVariable.ID>, output: AnalysisVariable.ID) {
+    public init(inputs: Set<AnalysisVariable.ID>, output: AnalysisVariable.ID, timing: AnalysisTiming = .ordered) {
         self.inputs = inputs
         self.output = output
+        self.timing = timing
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        inputs = try values.decode(Set<AnalysisVariable.ID>.self, forKey: .inputs)
+        output = try values.decode(AnalysisVariable.ID.self, forKey: .output)
+        timing = try values.decodeIfPresent(AnalysisTiming.self, forKey: .timing) ?? .ordered
     }
 }
 

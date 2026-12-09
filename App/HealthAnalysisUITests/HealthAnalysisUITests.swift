@@ -73,6 +73,8 @@ final class HealthAnalysisUITests: XCTestCase {
         search.tap()
         search.typeText("blood glucose")
         app.buttons["health-variable-HKQuantityTypeIdentifierBloodGlucose"].tap()
+        XCTAssertTrue(app.buttons["Previous day"].isSelected)
+        app.buttons["Same day"].tap()
         app.buttons["Analyze"].tap()
         XCTAssertTrue(app.navigationBars["Analysis Result"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Need at least 30 aligned observations with a value for every Input and the Output."].exists)
@@ -86,7 +88,7 @@ final class HealthAnalysisUITests: XCTestCase {
         app.buttons["Save"].tap()
         let save = app.navigationBars["Save Analysis"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
-        let title = "Blood glucose by Resting heart rate"
+        let title = "Blood glucose by Resting heart rate (same day)"
         XCTAssertEqual(app.textFields["Title"].value as? String, title)
         save.buttons["Save"].tap()
         XCTAssertTrue(app.buttons["Edit"].waitForExistence(timeout: 5))
@@ -107,6 +109,7 @@ final class HealthAnalysisUITests: XCTestCase {
         app.buttons["Edit"].tap()
         XCTAssertTrue(app.buttons["analysis-inputs"].label.contains("Resting heart rate"))
         XCTAssertTrue(app.buttons["analysis-output"].label.contains("Blood glucose"))
+        XCTAssertTrue(app.buttons["Same day"].isSelected)
     }
 
     @MainActor

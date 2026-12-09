@@ -14,6 +14,7 @@ struct AnalysisBuilder: View {
     let onSave: (UUID) -> Void
     @State private var inputs: Set<AnalysisVariable.ID>
     @State private var output: AnalysisVariable.ID?
+    @State private var timing: AnalysisTiming
     @State private var picker: PickerRole?
     @State private var phase: NumericAnalysisPhase?
     @State private var isRunning = false
@@ -25,11 +26,14 @@ struct AnalysisBuilder: View {
         self.editing = editing
         self.onSave = onSave
         _inputs = State(initialValue: editing?.configuration.inputs ?? [])
+        _timing = State(initialValue: editing?.configuration.timing ?? .ordered)
         _output = State(initialValue: editing?.configuration.output)
     }
 
     private var configuration: AnalysisConfiguration? {
-        output.map { AnalysisConfiguration(inputs: inputs, output: $0) }
+        guard let output else { return nil }
+        let question = AnalysisConfiguration(inputs: inputs, output: output)
+        return question.supportsSameDay ? AnalysisConfiguration(inputs: inputs, output: output, timing: timing) : question
     }
 
     private var variables: [AnalysisVariable] { session.healthAnalysisVariables + session.customAnalysisVariables }
@@ -56,6 +60,16 @@ struct AnalysisBuilder: View {
                 } else {
                     Text("You choose which Apple Health measurements to share. History is prepared on demand.")
                 }
+            }
+
+            if configuration?.supportsSameDay == true {
+                Picker("Compare days", selection: $timing) {
+                    Text("Previous day").tag(AnalysisTiming.ordered)
+                    Text("Same day").tag(AnalysisTiming.sameDay)
+                }
+                .pickerStyle(.segmented)
+                .disabled(isRunning)
+                .onChange(of: timing) { result = nil }
             }
 
             Button("Analyze", action: run)

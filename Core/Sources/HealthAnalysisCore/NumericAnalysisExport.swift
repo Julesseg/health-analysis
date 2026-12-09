@@ -81,6 +81,7 @@ public struct NumericAnalysisExport: Codable, Sendable {
     }
 
     private(set) var formatVersion = 1
+    public let timing: AnalysisTiming?
     let timeZone: String
     let inputs: [Variable]
     let output: Variable

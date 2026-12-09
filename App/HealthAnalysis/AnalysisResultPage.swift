@@ -55,7 +55,7 @@ struct AnalysisResultPage: View {
         Group {
             if let current = latest ?? preview {
                 let shown = current.run
-                AnalysisResultView(result: shown.result, failedUpdate: current.failure?.result.health, phase: currentPhase,
+                AnalysisResultView(configuration: configuration, result: shown.result, failedUpdate: current.failure?.result.health, phase: currentPhase,
                                    isStale: shown.logRevisions != session.analysisLogRevisions(for: configuration.variables),
                                    lastUpdated: isSaved || current.failure != nil ? shown.completedAt : nil, needsRetry: savedStatus == .needsRetry)
             } else {

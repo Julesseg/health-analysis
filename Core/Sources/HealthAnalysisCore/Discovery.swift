@@ -23,13 +23,20 @@ struct DiscoveryCandidate: Sendable {
 
     let input: AnalysisVariable
     let output: AnalysisVariable
+    let timing: AnalysisTiming
     let effect: NumericAnalysisEffect
     let score: Double
 
-    var configuration: AnalysisConfiguration { .init(inputs: [input.id], output: output.id) }
+    var configuration: AnalysisConfiguration { .init(inputs: [input.id], output: output.id, timing: timing) }
 }
 
 extension NumericAnalysisWorker {
+    private func discoveryTimings(_ input: AnalysisVariable, _ output: AnalysisVariable) -> [AnalysisTiming] {
+        // A same-day pair uses the same daily summaries in either direction.
+        if case .health(let a) = input.id, case .health(let b) = output.id, a < b { return [.ordered, .sameDay] }
+        return [.ordered]
+    }
+
     func shortlist(variables: [AnalysisVariable], log: DailyLog?, days: [LogDay], health: [PreparedHealthVariable],
                    timeZone: TimeZone, progress: @MainActor @Sendable (DiscoveryProgress) -> Void) async -> ([DiscoveryCandidate], Int) {
         func sample<T>(_ history: [LogDay: T]) -> [LogDay: T] {
@@ -57,7 +64,7 @@ extension NumericAnalysisWorker {
         let n = eligible.count
         let pairs = n * (n - 1)
         let budget = min(128, pairs)
-        var pairsToFit: [(AnalysisVariable, AnalysisVariable)] = []
+        var comparisons: [(AnalysisVariable, AnalysisVariable, AnalysisTiming)] = []
         for i in 0..<budget {
             if Task.isCancelled { return ([], 0) }
             let pair = i * pairs / budget
@@ -68,26 +75,31 @@ extension NumericAnalysisWorker {
             // Clock/Health pairs need the original event zones and cutoffs for exact alignment.
             let needsEventZones = (input.isClockTime && measured[output.id] != nil)
                 || (output.isClockTime && measured[input.id] != nil)
-            if !needsEventZones {
-                let bothClocks = input.isClockTime && output.isClockTime
-                let overlap = outputSeries.asOutput.lazy.filter { day, value in
-                    inputSeries.asInput[bothClocks ? day : value.behaviorDay] != nil
+            for timing in discoveryTimings(input, output) {
+                if !needsEventZones {
+                    let bothClocks = input.isClockTime && output.isClockTime
+                    let overlap = outputSeries.asOutput.lazy.filter { day, value in
+                        if timing == .sameDay { return inputSeries.asOutput[day] != nil }
+                        return inputSeries.asInput[bothClocks ? day : value.behaviorDay] != nil
+                    }
+                    guard overlap.prefix(minimumDays).count == minimumDays else { continue }
                 }
-                guard overlap.prefix(minimumDays).count == minimumDays else { continue }
+                comparisons.append((input, output, timing))
             }
-            pairsToFit.append((input, output))
         }
+        let count = min(128, comparisons.count)
+        let pairsToFit = (0..<count).map { comparisons[$0 * comparisons.count / count] }
         await progress(.screening(0, pairsToFit.count))
         var candidates: [DiscoveryCandidate] = []
         for (i, pair) in pairsToFit.enumerated() {
             if Task.isCancelled { return ([], i) }
-            let (input, output) = pair
+            let (input, output, timing) = pair
             let selectedHealth = [measured[input.id], measured[output.id]].compactMap { $0 }
             let result = run(inputs: [input], output: output, log: nil, health: selectedHealth,
-                             timeZone: timeZone, preparedLog: logs)
+                             timeZone: timeZone, timing: timing, preparedLog: logs)
             if let effect = result.effects.max(by: { abs($0.standardizedEstimate) < abs($1.standardizedEstimate) }) {
                 let score = abs(effect.standardizedEstimate)
-                candidates.append(.init(input: input, output: output, effect: effect, score: score))
+                candidates.append(.init(input: input, output: output, timing: timing, effect: effect, score: score))
             }
             await progress(.screening(i + 1, pairsToFit.count))
         }
@@ -108,7 +120,7 @@ extension NumericAnalysisWorker {
             let configuration = candidate.configuration
             let selectedHealth = [measured[candidate.input.id], measured[candidate.output.id]].compactMap { $0 }
             let result = run(inputs: [candidate.input], output: candidate.output, log: nil, health: selectedHealth,
-                             timeZone: timeZone, preparedLog: logs)
+                             timeZone: timeZone, timing: candidate.timing, preparedLog: logs)
             report.validatedPairs += 1
             await progress(.validating(report.validatedPairs, candidates.count))
             guard result.confidence == .high || result.confidence == .moderate,
@@ -131,7 +143,9 @@ extension NumericAnalysisWorker {
         }
         let outputs = variables.map { Double(max(1, $0.categoryOptions?.count ?? 0)) }
         let contrasts = inputs.reduce(0, +) * outputs.reduce(0, +) - zip(inputs, outputs).reduce(0) { $0 + $1.0 * $1.1 }
-        return sqrt(2 * Foundation.log(2 * max(1, contrasts) / 0.05)) / 1.96
+        let healthCount = Double(variables.filter { $0.id.logID == nil }.count)
+        let sameDayPairs = healthCount * (healthCount - 1) / 2
+        return sqrt(2 * Foundation.log(2 * max(1, contrasts + sameDayPairs) / 0.05)) / 1.96
     }
 
     private func discoveryStrength(_ effect: NumericAnalysisEffect, multiplier: Double) -> Double {
@@ -161,25 +175,27 @@ extension NumericAnalysisWorker {
         func compare(_ variable: AnalysisVariable, daily: Series, health: PreparedHealthVariable?, on worker: isolated NumericAnalysisWorker) async {
             series[variable.id] = daily
             for other in seen {
-                for (input, output) in [(other, variable), (variable, other)] {
-                    guard !Task.isCancelled, report.suggestions.count < 2 else { return }
-                    let result: NumericAnalysisResult
-                    if let health, other.isClockTime {
-                        result = worker.run(inputs: [input], output: output, log: nil, health: [health], timeZone: timeZone, preparedLog: logs)
-                    } else {
-                        let selected = [input, output].compactMap { reports[$0.id] }
-                        result = worker.fit(inputs: [input], output: output, series: series, healthReports: selected, timeZone: timeZone)
+                directions: for (input, output) in [(other, variable), (variable, other)] {
+                    for timing in worker.discoveryTimings(input, output) {
+                        guard !Task.isCancelled, report.suggestions.count < 2 else { return }
+                        let result: NumericAnalysisResult
+                        if let health, other.isClockTime {
+                            result = worker.run(inputs: [input], output: output, log: nil, health: [health], timeZone: timeZone, timing: timing, preparedLog: logs)
+                        } else {
+                            let selected = [input, output].compactMap { reports[$0.id] }
+                            result = worker.fit(inputs: [input], output: output, series: series, healthReports: selected, timeZone: timeZone, timing: timing)
+                        }
+                        guard !Task.isCancelled else { return }
+                        report.validatedPairs += 1
+                        let qualifies = (result.confidence == .high || result.confidence == .moderate) && result.effects.contains {
+                            worker.discoveryStrength($0, multiplier: multiplier) >= DiscoveryCandidate.minimumStrength
+                        }
+                        if qualifies {
+                            report.suggestions.append(worker.suggestion(.init(inputs: [input.id], output: output.id, timing: timing), result: result, log: log))
+                        }
+                        await update(report)
+                        if qualifies { break directions }
                     }
-                    guard !Task.isCancelled else { return }
-                    report.validatedPairs += 1
-                    let qualifies = (result.confidence == .high || result.confidence == .moderate) && result.effects.contains {
-                        worker.discoveryStrength($0, multiplier: multiplier) >= DiscoveryCandidate.minimumStrength
-                    }
-                    if qualifies {
-                        report.suggestions.append(worker.suggestion(.init(inputs: [input.id], output: output.id), result: result, log: log))
-                    }
-                    await update(report)
-                    if qualifies { break }
                 }
             }
             seen.append(variable)

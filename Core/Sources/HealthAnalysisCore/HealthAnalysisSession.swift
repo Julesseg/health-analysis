@@ -547,16 +547,18 @@ extension HealthAnalysisSession {
         inputs: Set<AnalysisVariable.ID>, output: AnalysisVariable.ID, refresh: Bool = false, now: Date = .now,
         progress: (NumericAnalysisPhase) -> Void = { _ in }
     ) async -> NumericAnalysisResult {
-        await calculate(inputs: inputs, output: output, progress: progress) {
+        await calculate(.init(inputs: inputs, output: output), progress: progress) {
             await prepareHealthHistory(inputs: inputs, output: output, refresh: refresh, now: now)
         }
     }
 
     @MainActor
     private func calculate(
-        inputs: Set<AnalysisVariable.ID>, output: AnalysisVariable.ID,
+        _ configuration: AnalysisConfiguration,
         progress: (NumericAnalysisPhase) -> Void, read: () async -> [PreparedHealthVariable]
     ) async -> NumericAnalysisResult {
+        let inputs = configuration.inputs
+        let output = configuration.output
         let catalog = customAnalysisVariables + healthAnalysisVariables
         let inputVariables = catalog.filter { inputs.contains($0.id) }
         let outputVariable = catalog.first { $0.id == output }
@@ -564,7 +566,7 @@ extension HealthAnalysisSession {
         if log == nil, selection.contains(where: { $0.logID != nil }) {
             return .init(inputs: inputVariables, output: outputVariable, issue: .logUnavailable)
         }
-        guard !inputs.isEmpty, !inputs.contains(output),
+        guard configuration.timing == .ordered || configuration.supportsSameDay, !inputs.isEmpty, !inputs.contains(output),
               inputVariables.count == inputs.count, let outputVariable else {
             return .init(inputs: inputVariables, output: outputVariable, issue: .invalidSelection)
         }
@@ -581,7 +583,7 @@ extension HealthAnalysisSession {
             health = []
         }
         progress(.calculating)
-        return await numericAnalysis.run(inputs: inputVariables, output: outputVariable, log: log, health: health, timeZone: timeZone)
+        return await numericAnalysis.run(inputs: inputVariables, output: outputVariable, log: log, health: health, timeZone: timeZone, timing: configuration.timing)
     }
 }
 
@@ -595,7 +597,8 @@ extension HealthAnalysisSession {
         let variables = customAnalysisVariables + healthAnalysisVariables
         let names = variables.filter { configuration.inputs.contains($0.id) }.map(\.name)
         guard let output = variables.first(where: { $0.id == configuration.output }) else { return "" }
-        return "\(output.name) by \(names.formatted(.list(type: .and)))"
+        let title = "\(output.name) by \(names.formatted(.list(type: .and)))"
+        return configuration.timing == .sameDay ? "\(title) (same day)" : title
     }
 
     @MainActor
@@ -604,8 +607,9 @@ extension HealthAnalysisSession {
         progress: (NumericAnalysisPhase) -> Void = { _ in }
     ) async -> AnalysisRun {
         let revisions = analysisLogRevisions(for: configuration.variables)
-        let result = await runNumericAnalysis(inputs: configuration.inputs, output: configuration.output,
-                                              refresh: refresh, progress: progress)
+        let result = await calculate(configuration, progress: progress) {
+            await prepareHealthHistory(inputs: configuration.inputs, output: configuration.output, refresh: refresh, now: .now)
+        }
         return AnalysisRun(result: result, completedAt: .now, logRevisions: revisions)
     }
 
@@ -619,7 +623,8 @@ extension HealthAnalysisSession {
         guard !title.isEmpty else { throw SavedAnalysisError.missingTitle }
         if let run {
             guard Set(run.result.inputs.map(\.id)) == configuration.inputs,
-                  run.result.output?.id == configuration.output else { throw SavedAnalysisError.resultMismatch }
+                  run.result.output?.id == configuration.output,
+                  run.result.export.map({ ($0.timing ?? .ordered) == configuration.timing }) ?? true else { throw SavedAnalysisError.resultMismatch }
         }
         await openSavedAnalyses()
         let savedID = id ?? UUID()
@@ -628,7 +633,8 @@ extension HealthAnalysisSession {
             let changed = previous?.configuration != configuration
             if changed {
                 let ids = Set((customAnalysisVariables + healthAnalysisVariables).map(\.id))
-                guard !configuration.inputs.isEmpty, !configuration.inputs.contains(configuration.output),
+                guard configuration.timing == .ordered || configuration.supportsSameDay,
+                      !configuration.inputs.isEmpty, !configuration.inputs.contains(configuration.output),
                       configuration.variables.isSubset(of: ids) else { throw SavedAnalysisError.invalidConfiguration }
             }
             var lastRun = changed ? nil : previous?.lastRun
@@ -685,7 +691,7 @@ extension HealthAnalysisSession {
             savedStore.calculating(analysis.id, token: token)
             let question = analysis.configuration
             let selected = health.filter { question.variables.contains($0.id) }
-            let result = await calculate(inputs: question.inputs, output: question.output, progress: { _ in }) { selected }
+            let result = await calculate(question, progress: { _ in }) { selected }
             guard !Task.isCancelled else { return }
             let update = AnalysisRun(result: result, completedAt: .now, logRevisions: analysisLogRevisions(for: question.variables))
             if update.canReplaceResult {

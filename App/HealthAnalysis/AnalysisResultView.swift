@@ -13,6 +13,7 @@ struct AnalysisProgress: View {
 }
 
 struct AnalysisResultView: View {
+    let configuration: AnalysisConfiguration
     let result: NumericAnalysisResult
     let failedUpdate: [AnalysisHealthReport]?
     let phase: NumericAnalysisPhase?
@@ -83,6 +84,9 @@ struct AnalysisResultView: View {
                 }
                 if let output = result.output {
                     LabeledContent("Output", value: variableLabel(output))
+                }
+                if configuration.supportsSameDay {
+                    LabeledContent("Compare days", value: configuration.timing == .sameDay ? "Same day" : "Previous day")
                 }
                 LabeledContent("Confidence in estimate", value: result.confidence.label)
                     .accessibilityIdentifier("analysis-confidence")
@@ -213,7 +217,11 @@ struct AnalysisResultView: View {
                     if let output = result.output {
                         switch output.id {
                         case .health:
-                            Text("For each output date, the Inputs use the complete local day before the earliest reading began.")
+                            if configuration.timing == .sameDay {
+                                Text("Both daily summaries use readings ending on the same local date. Either measurement can occur first.")
+                            } else {
+                                Text("For each output date, the Inputs use the complete local day before the earliest reading began.")
+                            }
                             if result.inputs.contains(where: \.isClockTime) {
                                 Text("Health readings use their recorded zone or the common zone of the clock entries. Days with uncertain timing are excluded.")
                             }

@@ -131,7 +131,10 @@ struct DiscoveryTests {
         let reader = DiscoveryHistory(signal: .null)
         let session = reader.open(directory.appendingPathComponent("DailyLog.json"), variables: 13)
         let report = await session.discoverFullHistory(now: reader.now)
-        #expect(report.validatedPairs == 13 * 12 + 13 * 12 / 2)
+        let previousDayComparisons = 13 * 12
+        let sameDayComparisons = previousDayComparisons / 2
+        let expectedComparisons = previousDayComparisons + sameDayComparisons
+        #expect(report.validatedPairs == expectedComparisons)
         #expect(report.suggestions.isEmpty)
         #expect(await reader.fullReads.count == 13)
     }

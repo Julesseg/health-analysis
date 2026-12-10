@@ -1,0 +1,32 @@
+[
+  {
+    "pr": 49,
+    "title": "feat: complete on-demand personal health analysis",
+    "sha": "88e9b00",
+    "time": "2026-12-10T19:25:32.112Z"
+  },
+  {
+    "pr": 47,
+    "title": "feat: support ordered ratings in ordinary analyses",
+    "sha": "117b104",
+    "time": "2026-12-07T13:54:41.626Z"
+  },
+  {
+    "pr": 46,
+    "title": "feat: support yes/no variables in ordinary analyses",
+    "sha": "8607db4",
+    "time": "2026-12-05T13:49:57.379Z"
+  },
+  {
+    "pr": 45,
+    "title": "feat: validate count associations in ordinary analyses",
+    "sha": "85cb537",
+    "time": "2026-12-02T19:17:09.757Z"
+  },
+  {
+    "pr": 44,
+    "title": "feat: show adjusted associations for selected inputs",
+    "sha": "d32256d",
+    "time": "2026-12-02T16:45:23.109Z"
+  }
+]

@@ -18,16 +18,16 @@ enum HealthStructuredSamples {
         HealthSampleField("activity-type", "Workout activity type", nil, .categories) { (sample: HKWorkout) in
             healthCategory(Int(sample.workoutActivityType.rawValue), labels: HealthStructuredLabels.workoutActivities)
         },
-        HealthSampleField("event", "Workout event", nil, .events) { (sample: HKWorkout) in
-            (sample.workoutEvents ?? []).enumerated().map { index, event in
+        HealthSampleField("event", "Workout event", nil, .events) { (sample: HKWorkout, limit: Int) in
+            (sample.workoutEvents ?? []).prefix(limit).enumerated().map { index, event in
                 HealthSampleComponent(
                     value: healthCategory(event.type.rawValue, labels: HealthStructuredLabels.workoutEvents),
                     identity: String(index), interval: event.dateInterval
                 )
             }
         },
-        HealthSampleField("segment-type", "Workout segment activity type", nil, .categories) { (sample: HKWorkout) in
-            sample.workoutActivities.compactMap { activity in
+        HealthSampleField("segment-type", "Workout segment activity type", nil, .categories) { (sample: HKWorkout, limit: Int) in
+            sample.workoutActivities.prefix(limit).compactMap { activity in
                 guard let end = activity.endDate else { return nil }
                 return HealthSampleComponent(
                     value: healthCategory(Int(activity.workoutConfiguration.activityType.rawValue),
@@ -36,8 +36,8 @@ enum HealthStructuredSamples {
                 )
             }
         },
-        HealthSampleField("segment-duration", "Workout segment duration", "min", .sum) { (sample: HKWorkout) in
-            sample.workoutActivities.compactMap { activity in
+        HealthSampleField("segment-duration", "Workout segment duration", "min", .sum) { (sample: HKWorkout, limit: Int) in
+            sample.workoutActivities.prefix(limit).compactMap { activity in
                 guard let end = activity.endDate else { return nil }
                 return HealthSampleComponent(
                     value: .quantity(activity.duration / 60, unit: "min"),
@@ -84,8 +84,8 @@ enum HealthStructuredSamples {
                 HealthSampleField(
                     "segment/\(type.identifier)", "Workout segment \(summary) \(name)",
                     definition.unit, definition.dailySummary, readType: type
-                ) { (sample: HKWorkout) in
-                    sample.workoutActivities.compactMap { activity in
+                ) { (sample: HKWorkout, limit: Int) in
+                    sample.workoutActivities.prefix(limit).compactMap { activity in
                         guard let end = activity.endDate,
                               let value = extract(activity.statistics(for: type)) else { return nil }
                         return HealthSampleComponent(
@@ -112,8 +112,8 @@ enum HealthStructuredSamples {
             let type = HKQuantityType(definition.identifier)
             let name = namePrefix.map { "\($0) \(definition.name.lowercased())" } ?? "\(definition.name) (paired)"
             return HealthSampleField(type.identifier, name, definition.unit, definition.dailySummary, readType: type) {
-                (sample: HKCorrelation) in
-                sample.objects(for: type).compactMap { object in
+                (sample: HKCorrelation, limit: Int) in
+                sample.objects(for: type).prefix(limit).compactMap { object in
                     guard let quantity = object as? HKQuantitySample,
                           let value = healthQuantity(quantity.quantity, unit: definition.unit) else { return nil }
                     return HealthSampleComponent(
@@ -155,9 +155,9 @@ enum HealthStructuredSamples {
         side: HKAudiogramSensitivityTestSide,
         key: String, name: String
     ) -> HealthSampleField {
-        HealthSampleField(key, "Audiogram: \(name)", "dBHL", .mean) { (sample: HKAudiogramSample) in
-            sample.sensitivityPoints.enumerated().flatMap { pointIndex, point in
-                point.tests.enumerated().compactMap { testIndex, test in
+        HealthSampleField(key, "Audiogram: \(name)", "dBHL", .mean) { (sample: HKAudiogramSample, limit: Int) in
+            sample.sensitivityPoints.prefix(limit).enumerated().flatMap { pointIndex, point in
+                point.tests.prefix(limit).enumerated().compactMap { testIndex, test in
                     guard test.side == side, test.type == .air,
                           let sensitivity = healthQuantity(test.sensitivity, unit: "dBHL"),
                           let frequency = healthQuantity(point.frequency, unit: "Hz") else { return nil }
@@ -179,16 +179,16 @@ enum HealthStructuredSamples {
         HealthSampleField("momentary-emotion", "Momentary emotion valence", "count", .mean) { (sample: HKStateOfMind) in
             sample.kind == .momentaryEmotion ? .quantity(sample.valence, unit: "count") : nil
         },
-        HealthSampleField("label", "State of mind label", nil, .categories) { (sample: HKStateOfMind) in
-            sample.labels.map { label in
+        HealthSampleField("label", "State of mind label", nil, .categories) { (sample: HKStateOfMind, limit: Int) in
+            sample.labels.prefix(limit).map { label in
                 HealthSampleComponent(
                     value: healthCategory(label.rawValue, labels: HealthStructuredLabels.moodLabels),
                     identity: String(label.rawValue), dimensions: ["kind": moodKind(sample)]
                 )
             }
         },
-        HealthSampleField("association", "State of mind association", nil, .categories) { (sample: HKStateOfMind) in
-            sample.associations.map { association in
+        HealthSampleField("association", "State of mind association", nil, .categories) { (sample: HKStateOfMind, limit: Int) in
+            sample.associations.prefix(limit).map { association in
                 HealthSampleComponent(
                     value: healthCategory(association.rawValue, labels: HealthStructuredLabels.moodAssociations),
                     identity: String(association.rawValue), dimensions: ["kind": moodKind(sample)]
@@ -229,7 +229,7 @@ enum HealthStructuredSamples {
         return components.map { component, unit, quantity in
             let key = component.replacingOccurrences(of: " ", with: "-")
             return HealthSampleField("\(kind)/\(side)/\(key)", "\(name) \(eye) \(component)", unit, .mean) {
-                (sample: HKVisionPrescription) in
+                (sample: HKVisionPrescription, _: Int) in
                 guard let lens = lens(sample), let value = healthQuantity(quantity(lens), unit: unit) else { return [] }
                 return [HealthSampleComponent(value: value, interval: DateInterval(start: sample.dateIssued, duration: 0))]
             }

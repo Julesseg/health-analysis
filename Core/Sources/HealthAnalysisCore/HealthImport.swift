@@ -86,13 +86,16 @@ actor HealthImport {
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    func prepare(_ selection: Set<AnalysisVariable.ID>, refresh: Bool, now: Date) async -> [PreparedHealthVariable] {
+    func prepare(_ selection: Set<AnalysisVariable.ID>, refresh: Bool, now: Date,
+                 requestAuthorization: Bool = true) async -> [PreparedHealthVariable] {
         let requested = catalog.filter { selection.contains(.health($0.identifier)) }
         guard !requested.isEmpty else { return [] }
         let scopes = Dictionary(grouping: requested, by: \.sampleType).mapValues { Set($0.map(\.identifier)) }
         let authorizationFailure: HealthReadFailure?
         do {
-            try await reader.authorize(Set(requested.map(\.identifier)))
+            if requestAuthorization {
+                try await reader.authorize(Set(requested.map(\.identifier)))
+            }
             authorizationFailure = nil
         } catch {
             authorizationFailure = error as? HealthReadFailure ?? .queryFailed
@@ -102,7 +105,7 @@ actor HealthImport {
         while !Task.isCancelled, let sampleType = sampleTypes.first(where: { prepared[$0]?.version != sourceVersions[$0, default: 0] }) {
             let version = sourceVersions[sampleType, default: 0]
             let history = await prepareCategory(sampleType, fields: scopes[sampleType, default: []], refresh: refresh, now: now,
-                                                authorizationFailure: authorizationFailure)
+                                                requestAuthorization: requestAuthorization, authorizationFailure: authorizationFailure)
             prepared[sampleType] = CategoryPreparation(version: version, history: history)
         }
 
@@ -116,6 +119,41 @@ actor HealthImport {
                 revision: history?.revisions[variable.identifier]
             )
         }
+    }
+
+    func probe(_ variables: [ImportedHealthVariable], days: [DateInterval], now: Date,
+               progress: @MainActor @Sendable (DiscoveryProgress) -> Void) async -> [PreparedHealthVariable] {
+        let categories = Dictionary(grouping: variables, by: \.sampleType)
+        var results: [PreparedHealthVariable] = []
+        await progress(.probing(0, categories.count))
+        for (index, category) in categories.keys.sorted().enumerated() {
+            if Task.isCancelled { break }
+            let fields = categories[category] ?? []
+            var readings: [String: [HealthObservation]] = [:]
+            var failure: HealthReadFailure?
+            do {
+                guard let reader = reader as? any DiscoveryHealthReader else { throw HealthReadFailure.unavailable }
+                while let change = sourceChanges[category] { _ = await change.value }
+                if let source = try await contributor(for: category, now: now) {
+                    let scope = HealthReadScope(sampleType: category, contributor: source.id, fields: Set(fields.map(\.identifier)))
+                    let sample = try await reader.probe(scope, days: days, limitPerDay: 8)
+                    readings = Dictionary(grouping: sample.filter { $0.contributor.id == source.id }, by: \.variable)
+                }
+            } catch { failure = error as? HealthReadFailure ?? .queryFailed }
+            for field in fields {
+                let sample = readings[field.identifier] ?? []
+                let status: PreparedHealthHistory.Status = failure.map { .failed($0) } ?? (sample.isEmpty ? .empty : .available)
+                results.append(.init(variable: field, measurements: sample, status: status, lastSuccessfulRead: nil, revision: UUID()))
+            }
+            await progress(.probing(index + 1, categories.count))
+        }
+        return results
+    }
+
+    private func contributor(for category: String, now: Date) async throws -> HealthContributor? {
+        if let source = try selectedContributor(for: category) { return source }
+        let inventory = try await availableContributors(for: category, rankAt: now)
+        return try resolveContributor(for: category, from: inventory)
     }
 
     func requestAccess() async throws {
@@ -171,11 +209,12 @@ actor HealthImport {
     }
 
     private func prepareCategory(
-        _ sampleType: String, fields: Set<String>, refresh: Bool, now: Date, authorizationFailure: HealthReadFailure?
+        _ sampleType: String, fields: Set<String>, refresh: Bool, now: Date,
+        requestAuthorization: Bool, authorizationFailure: HealthReadFailure?
     ) async -> PreparedHealthHistory? {
         while let change = sourceChanges[sampleType] { _ = await change.value }
         var permissionFailure = authorizationFailure
-        if permissionFailure == nil {
+        if requestAuthorization && permissionFailure == nil {
             do {
                 try await reader.authorizeCategory(sampleType)
             } catch {
@@ -183,10 +222,10 @@ actor HealthImport {
             }
         }
         do {
-            var selected = try selectedContributor(for: sampleType)
-            if selected == nil, permissionFailure == nil {
-                let inventory = try await availableContributors(for: sampleType, rankAt: now)
-                selected = try resolveContributor(for: sampleType, from: inventory)
+            let selected = if permissionFailure == nil {
+                try await contributor(for: sampleType, now: now)
+            } else {
+                try selectedContributor(for: sampleType)
             }
             guard let selected else {
                 return permissionFailure.map { .init(status: .failed($0), series: [:], lastReadByField: [:]) }
@@ -223,18 +262,43 @@ actor HealthImport {
 
     private func availableContributors(for sampleType: String, rankAt now: Date?) async throws -> HealthContributorInventory {
         if let active = loadingInventories[sampleType] { return try await active.value }
-        let interval = now.map { now in
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = timeZone
-            let today = calendar.startOfDay(for: now)
-            let start = calendar.date(byAdding: .day, value: -89, to: today) ?? today
-            return DateInterval(start: start, end: now)
-        }
+        let interval = rankingInterval(at: now)
         let task = Task {
             defer { loadingInventories[sampleType] = nil }
             return try await reader.contributors(for: sampleType, recentDays: interval, timeZone: timeZone)
         }
         loadingInventories[sampleType] = task
         return try await task.value
+    }
+
+    private func rankingInterval(at now: Date?) -> DateInterval? {
+        now.map { now in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let today = calendar.startOfDay(for: now)
+            let start = calendar.date(byAdding: .day, value: -89, to: today) ?? today
+            return DateInterval(start: start, end: now)
+        }
+    }
+
+    func fullDiscoveryHistory(for category: String, fields: [ImportedHealthVariable], now: Date) async throws -> [PreparedHealthVariable] {
+        let source: HealthContributor?
+        if let selected = try selectedContributor(for: category) {
+            source = selected
+        } else {
+            let inventory = try await reader.contributors(for: category, recentDays: rankingInterval(at: now), timeZone: timeZone)
+            try Task.checkCancellation()
+            source = try resolveContributor(for: category, from: inventory)
+        }
+        guard let source else { return [] }
+        let scope = HealthReadScope(sampleType: category, contributor: source.id, fields: Set(fields.map(\.identifier)))
+        let batch = try await reader.read(scope)
+        try Task.checkCancellation()
+        let history = HealthHistory.discoveryHistory(batch, scope: scope, now: now)
+        return fields.compactMap { field in
+            guard let measurements = history.series[field.identifier], !measurements.isEmpty else { return nil }
+            return PreparedHealthVariable(variable: field, measurements: measurements, status: .available,
+                                          lastSuccessfulRead: now, revision: nil)
+        }
     }
 }

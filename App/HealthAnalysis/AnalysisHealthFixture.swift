@@ -3,11 +3,12 @@ import Foundation
 import HealthAnalysisCore
 import HealthKit
 
-actor AnalysisHealthFixture: HealthHistoryReader {
+actor AnalysisHealthFixture: DiscoveryHealthReader {
     let count: Int
     let hasAlternateSource: Bool
     nonisolated let numericStart: Date?
     private nonisolated let adjusted: Bool
+    private nonisolated let olderHistory: Bool
     private nonisolated let categories: Bool
     private let watch = HealthContributor(id: "fixture.watch", name: "Fixture watch")
     private let phone = HealthContributor(id: "fixture.phone", name: "Fixture phone")
@@ -15,6 +16,8 @@ actor AnalysisHealthFixture: HealthHistoryReader {
     nonisolated let holdsReadForProgress: Bool
     private var initialReadReleased = false
     private var hasRead = false
+    private(set) var generationStarted: ContinuousClock.Instant?
+    private(set) var generationFinished: ContinuousClock.Instant?
 
     static let configured: AnalysisHealthFixture? = {
         guard let value = ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_HISTORY"],
@@ -23,20 +26,22 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         return AnalysisHealthFixture(
             count: count,
             hasAlternateSource: ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_ALTERNATE_SOURCE"] == "1",
-            numeric: numeric == "1" || numeric == "adjusted" || numeric == "categories",
+            numeric: numeric == "1" || numeric == "adjusted" || numeric == "categories" || numeric == "older",
             adjusted: numeric == "adjusted",
             categories: numeric == "categories",
+            olderHistory: numeric == "older",
             holdsReadForProgress: ProcessInfo.processInfo.environment["HEALTH_ANALYSIS_UI_TEST_PENDING_READ"] == "1"
         )
     }()
 
-    init(count: Int, hasAlternateSource: Bool, numeric: Bool, adjusted: Bool, categories: Bool, holdsReadForProgress: Bool) {
+    init(count: Int, hasAlternateSource: Bool, numeric: Bool, adjusted: Bool, categories: Bool, olderHistory: Bool = false, holdsReadForProgress: Bool) {
         self.count = count
         self.hasAlternateSource = hasAlternateSource
         self.adjusted = adjusted
         self.categories = categories
+        self.olderHistory = olderHistory
         self.holdsReadForProgress = holdsReadForProgress
-        numericStart = numeric ? Calendar.current.date(byAdding: .day, value: -Self.numericDays(for: count),
+        numericStart = numeric ? Calendar.current.date(byAdding: .day, value: -Self.numericDays(for: count) - (olderHistory ? 90 : 0),
                                                        to: Calendar.current.startOfDay(for: .now)) : nil
     }
 
@@ -55,6 +60,21 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         var contributors = [HealthContributorInventory.Entry(contributor: watch, recentDayCount: 0)]
         if hasAlternateSource { contributors.append(.init(contributor: phone, recentDayCount: 0)) }
         return HealthContributorInventory(contributors: contributors, preferredID: watch.id)
+    }
+
+    func probe(_ scope: HealthReadScope, days: [DateInterval], limitPerDay: Int) throws -> [HealthObservation] {
+        guard authorizedTypes.contains(scope.sampleType) else { throw HealthReadFailure.queryFailed }
+        guard scope.sampleType == HKQuantityTypeIdentifier.restingHeartRate.rawValue, let start = numericStart else { return [] }
+        let source = scope.contributor == phone.id ? phone : watch
+        return days.flatMap { day -> [HealthObservation] in
+            let index = Calendar.current.dateComponents([.day], from: start, to: day.start).day ?? -1
+            guard index >= 0, index < Self.numericDays(for: count) else { return [] }
+            return (0..<min(limitPerDay, count - index * 1_000)).map { offset in
+                let time = day.start.addingTimeInterval(Double(8 * 3_600 + offset))
+                return HealthObservation(variable: scope.sampleType, record: UUID(), start: time, end: time,
+                                         contributor: source, value: .quantity(numericValue(on: index), unit: "count/min"))
+            }
+        }
     }
 
     func read(_ scope: HealthReadScope) async throws -> HealthReadBatch {
@@ -80,6 +100,7 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         }
         var observations: [HealthObservation] = []
         observations.reserveCapacity(count)
+        generationStarted = .now
         for batch in stride(from: 0, to: count, by: 512) {
             for index in batch..<min(batch + 512, count) {
                 let day = index / 1_000
@@ -97,6 +118,7 @@ actor AnalysisHealthFixture: HealthHistoryReader {
             }
             await Task.yield()
         }
+        generationFinished = .now
         return HealthReadBatch(observations: observations)
     }
 
@@ -113,6 +135,7 @@ actor AnalysisHealthFixture: HealthHistoryReader {
         let variables = adjusted
             ? [("Training load", "W"), ("Training duration", "min"), ("Training sum", "W")]
             : [("Caffeine", "mg")]
+        let olderOutput = olderHistory ? try? session.createQuantity(name: "Water", unit: "mL", defaultText: "0", effectiveDay: firstDay) : nil
         let ids = variables.compactMap { name, unit in
             try? session.createQuantity(name: name, unit: unit, defaultText: "0", effectiveDay: firstDay).id
         }
@@ -136,6 +159,9 @@ actor AnalysisHealthFixture: HealthHistoryReader {
             let values = adjusted ? [load, duration, load + duration] : [Self.caffeine(on: index)]
             for (id, value) in zip(ids, values) {
                 session.editQuantity(id, on: day, text: String(value))
+            }
+            if let olderOutput {
+                session.editQuantity(olderOutput.id, on: day, text: String(100 + 2 * Self.caffeine(on: index)))
             }
             if let walk, let rested {
                 let walked = !index.isMultiple(of: 2)

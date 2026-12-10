@@ -67,6 +67,7 @@ public struct HealthObservation: Codable, Equatable, Sendable {
     public let end: Date
     public let contributor: HealthContributor
     public let value: HealthMeasurementValue
+    public let timeZoneIdentifier: String?
     public let dimensions: [String: HealthMeasurementValue]
 
     public init(
@@ -77,7 +78,8 @@ public struct HealthObservation: Codable, Equatable, Sendable {
         end: Date,
         contributor: HealthContributor,
         value: HealthMeasurementValue,
-        dimensions: [String: HealthMeasurementValue] = [:]
+        dimensions: [String: HealthMeasurementValue] = [:],
+        timeZoneIdentifier: String? = nil
     ) {
         self.variable = variable
         self.record = record
@@ -86,6 +88,7 @@ public struct HealthObservation: Codable, Equatable, Sendable {
         self.end = end
         self.contributor = contributor
         self.value = value
+        self.timeZoneIdentifier = timeZoneIdentifier
         self.dimensions = dimensions
     }
 }
@@ -102,6 +105,10 @@ public protocol HealthHistoryReader: Sendable {
     func authorizeCategory(_ sampleType: String) async throws
     func contributors(for sampleType: String, recentDays: DateInterval?, timeZone: TimeZone) async throws -> HealthContributorInventory
     func read(_ scope: HealthReadScope) async throws -> HealthReadBatch
+}
+
+public protocol DiscoveryHealthReader: HealthHistoryReader {
+    func probe(_ scope: HealthReadScope, days: [DateInterval], limitPerDay: Int) async throws -> [HealthObservation]
 }
 
 public extension HealthHistoryReader {
@@ -230,6 +237,11 @@ public actor HealthHistory {
         }
     }
 
+    static func discoveryHistory(_ batch: HealthReadBatch, scope: HealthReadScope, now: Date) -> PreparedHealthHistory {
+        var snapshot = Snapshot()
+        return snapshot.reconcile(batch, scope: scope, readAt: now)
+    }
+
     private struct ActiveRead {
         let scope: HealthReadScope
         let task: Task<PreparedHealthHistory, Never>
@@ -295,7 +307,7 @@ public actor HealthHistory {
         let family = scope.allFields
         while let running = inFlight[family] {
             let result = await running.task.value
-            if running.scope == scope { return result }
+            if running.scope == scope && !refresh { return result }
         }
         let previous: Snapshot
         do {

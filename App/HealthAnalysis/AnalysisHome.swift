@@ -125,16 +125,17 @@ struct AnalysisHome: View {
     }
 
     private func startFullSearch() {
-        discoveryReport = nil
+        guard fullSearch == nil, let initial = discoveryReport else { return }
         fullSearch = .running
         let snapshot = session
         discoveryTask = Task {
-            let completed = await snapshot.discoverFullHistory { partial in
+            let completed = await snapshot.discoverFullHistory(keeping: initial.suggestions) { partial in
                 if !Task.isCancelled { discoveryReport = partial }
             }
             guard !Task.isCancelled else { return }
             discoveryReport = completed
-            fullSearch = .finished
+            fullSearch = !initial.suggestions.isEmpty && completed.suggestions.count == initial.suggestions.count
+                ? .noAdditionalResults : .finished
         }
     }
 

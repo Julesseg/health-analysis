@@ -163,21 +163,25 @@ extension NumericAnalysisWorker {
     }
 
     func discoverFullHistory(logVariables: [AnalysisVariable], log: DailyLog?, healthImport: HealthImport?, timeZone: TimeZone,
-                             now: Date, update: @MainActor @Sendable (DiscoveryReport) -> Void) async -> DiscoveryReport {
+                             now: Date, keeping suggestions: [DiscoverySuggestion],
+                             update: @MainActor @Sendable (DiscoveryReport) -> Void) async -> DiscoveryReport {
         let imported = (healthImport?.catalog ?? []).filter { $0.analysisVariable.supportsAnalysis }
         let multiplier = discoveryMultiplier(logVariables + imported.map(\.analysisVariable))
         let logs = summarizeLog(log, ids: Set(logVariables.compactMap(\.id.logID)))
         var seen: [AnalysisVariable] = []
         var series: [AnalysisVariable.ID: Series] = [:]
         var reports: [AnalysisVariable.ID: AnalysisHealthReport] = [:]
-        var report = DiscoveryReport()
+        var report = DiscoveryReport(suggestions: suggestions)
+        let existingPairs = Set(suggestions.map { $0.configuration.variables })
+        let limit = suggestions.count + 2
+        await update(report)
 
         func compare(_ variable: AnalysisVariable, daily: Series, health: PreparedHealthVariable?, on worker: isolated NumericAnalysisWorker) async {
             series[variable.id] = daily
-            for other in seen {
+            for other in seen where !existingPairs.contains([variable.id, other.id]) {
                 directions: for (input, output) in [(other, variable), (variable, other)] {
                     for timing in worker.discoveryTimings(input, output) {
-                        guard !Task.isCancelled, report.suggestions.count < 2 else { return }
+                        guard !Task.isCancelled, report.suggestions.count < limit else { return }
                         let result: NumericAnalysisResult
                         if let health, other.isClockTime {
                             result = worker.run(inputs: [input], output: output, log: nil, health: [health], timeZone: timeZone, timing: timing, preparedLog: logs)
@@ -202,7 +206,7 @@ extension NumericAnalysisWorker {
         }
 
         for variable in logVariables {
-            guard !Task.isCancelled, report.suggestions.count < 2 else { return report }
+            guard !Task.isCancelled, report.suggestions.count < limit else { return report }
             if let id = variable.id.logID, let daily = logs[id] {
                 await compare(variable, daily: daily, health: nil, on: self)
             }
@@ -210,7 +214,7 @@ extension NumericAnalysisWorker {
         guard let healthImport else { return report }
         let categories = Dictionary(grouping: imported, by: \.sampleType)
         for category in categories.keys.sorted() {
-            guard !Task.isCancelled, report.suggestions.count < 2 else { return report }
+            guard !Task.isCancelled, report.suggestions.count < limit else { return report }
             do {
                 let categoryFields = categories[category] ?? []
                 report.readingCategory = categoryFields.first?.categoryName
@@ -219,7 +223,7 @@ extension NumericAnalysisWorker {
                 let fields = try await healthImport.fullDiscoveryHistory(for: category, fields: categoryFields, now: now)
                 report.readingCategory = nil
                 for field in fields {
-                    guard !Task.isCancelled, report.suggestions.count < 2 else { return report }
+                    guard !Task.isCancelled, report.suggestions.count < limit else { return report }
                     let daily = preparedHealthSeries(field, timeZone: timeZone)
                     reports[field.id] = AnalysisHealthReport(field)
                     await compare(field.variable.analysisVariable, daily: daily, health: field, on: self)

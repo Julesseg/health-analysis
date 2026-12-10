@@ -31,6 +31,36 @@ struct DiscoveryTests {
         #expect(session.savedAnalyses?.first { $0.id == saved }?.lastRun?.result.confidence == .high)
     }
 
+    @Test func expandingQuickResultsKeepsThemAndStreamsTwoNewPairs() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reader = DiscoveryHistory(signal: .olderOnly)
+        var session = reader.open(directory.appendingPathComponent("DailyLog.json"), variables: 4)
+        let first = reader.now.addingTimeInterval(-56 * 86_400)
+        let start = LogDay(first, timeZone: .gmt)
+        let a = try session.createQuantity(name: "Water", unit: "mL", defaultText: "0", effectiveDay: start)
+        let b = try session.createQuantity(name: "Tea", unit: "mL", defaultText: "0", effectiveDay: start)
+        for i in 0..<56 {
+            let day = LogDay(first.addingTimeInterval(Double(i * 86_400)), timeZone: .gmt)
+            session.editQuantity(a.id, on: day, text: String(i % 7))
+            session.editQuantity(b.id, on: day, text: String(2 * (i % 7)))
+        }
+        let quick = await session.discover(now: reader.now)
+        let initial = quick.suggestions
+        #expect(!initial.isEmpty)
+        var publishedCounts: [Int] = []
+        let full = await session.discoverFullHistory(now: reader.now, keeping: initial) { partial in
+            #expect(partial.suggestions.prefix(initial.count).map(\.id) == initial.map(\.id))
+            if publishedCounts.last != partial.suggestions.count { publishedCounts.append(partial.suggestions.count) }
+        }
+        let newPairs = full.suggestions.dropFirst(initial.count).map { $0.configuration.variables }
+        #expect(publishedCounts == [initial.count, initial.count + 1, initial.count + 2])
+        #expect(Set(newPairs).count == 2)
+        #expect(Set(newPairs).isDisjoint(with: initial.map { $0.configuration.variables }))
+        #expect(full.suggestions.prefix(initial.count).map(\.run.completedAt) == initial.map(\.run.completedAt))
+        #expect(await reader.fullReads == ["0", "1", "2"])
+    }
+
     @Test func sameDayHealthAssociationSurvivesSavingReopeningAndRefreshing() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

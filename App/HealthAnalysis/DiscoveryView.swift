@@ -1,7 +1,7 @@
 import HealthAnalysisCore
 import SwiftUI
 
-enum FullSearchStatus { case running, stopped, finished }
+enum FullSearchStatus { case running, stopped, finished, noAdditionalResults }
 
 struct DiscoveryView: View {
     let session: HealthAnalysisSession
@@ -40,10 +40,8 @@ struct DiscoveryView: View {
                             }
                         }
                     }
-                    if fullSearch == nil, report?.suggestions.isEmpty == true {
-                        Button("Search Full History", action: startFullSearch)
-                        Text("Check all available comparisons until two associations are found. You can stop at any time.")
-                            .font(.footnote).foregroundStyle(.secondary)
+                    if fullSearch == .noAdditionalResults {
+                        Text("No additional strong associations found.")
                     }
                 } footer: {
                     if fullSearch != nil {
@@ -54,6 +52,13 @@ struct DiscoveryView: View {
                 }
                 if let report, report.unavailableCategories > 0 {
                     Text("Couldn’t read \(report.unavailableCategories) Health categories.")
+                }
+                if fullSearch == nil, let report {
+                    Section {
+                        Button(report.suggestions.isEmpty ? "Search Full History" : "Find More Associations", action: startFullSearch)
+                    } footer: {
+                        Text("Search full history for up to two new associations. You can stop at any time.")
+                    }
                 }
             } else {
                 switch progress {

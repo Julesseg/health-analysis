@@ -646,6 +646,10 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 120))
         let elapsed = searchStarted.duration(to: .now)
         print("100000-measurement UI fixture: leaving Discover, navigating Log and editing \(logLatency), separate Discover request through visible suggestion \(elapsed)")
+        let more = app.buttons["Find More Associations"]
+        XCTAssertTrue(more.isHittable)
+        more.tap()
+        XCTAssertTrue(app.buttons[title].isHittable)
         app.buttons[title].tap()
         XCTAssertTrue(app.navigationBars["Analysis Result"].waitForExistence(timeout: 5))
         app.buttons["Save"].tap()

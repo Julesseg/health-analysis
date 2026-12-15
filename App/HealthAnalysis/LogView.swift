@@ -179,17 +179,24 @@ private struct LogNumberRow: View {
     var keyboard: UIKeyboardType = .numbersAndPunctuation
     let validationMessage: LocalizedStringKey
     let retry: () -> Void
+    @State private var editingText = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             label.accessibilityHidden(true)
-            TextField("Value", text: $text, prompt: assumedDefault.map(Text.init(verbatim:)) ?? Text("Enter value"))
+            TextField("Value", text: $editingText, prompt: assumedDefault.map(Text.init(verbatim:)) ?? Text("Enter value"))
                 .keyboardType(keyboard)
                 .textFieldStyle(.roundedBorder)
                 .submitLabel(.done)
                 .focused(focus, equals: id)
                 .onSubmit { focus.wrappedValue = nil }
                 .accessibilityLabel(label)
+                .onChange(of: text, initial: true) {
+                    if focus.wrappedValue != id { editingText = text }
+                }
+                .onChange(of: editingText) {
+                    if editingText != text { text = editingText }
+                }
             LogRowFeedback(
                 assumedDefault: assumedDefault.map(Text.init(verbatim:)),
                 savedValue: savedValue.map(Text.init(verbatim:)),
@@ -370,6 +377,7 @@ private struct WeekStrip: View {
             VStack(spacing: 2) {
                 Text(date, format: .dateTime.weekday(.abbreviated))
                     .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(date, format: .dateTime.day())
                     .font(.body.weight(selected ? .bold : .regular))
                 ZStack {
@@ -383,7 +391,7 @@ private struct WeekStrip: View {
                 .frame(height: indicatorHeight)
                 .foregroundStyle(.tint)
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
             .background(selected ? Color.accentColor.opacity(0.18) : .clear, in: .capsule)
             .contentShape(.rect)
         }

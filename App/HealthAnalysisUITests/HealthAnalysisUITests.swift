@@ -1,3 +1,5 @@
+import HealthAnalysisCore
+import HealthKit
 import XCTest
 
 final class HealthAnalysisUITests: XCTestCase {
@@ -10,6 +12,11 @@ final class HealthAnalysisUITests: XCTestCase {
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "5"
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_ALTERNATE_SOURCE"] = "1"
         app.launch()
+
+        XCTAssertTrue(app.navigationBars["Welcome"].waitForExistence(timeout: 5))
+        app.buttons["Request Apple Health Access"].tap()
+        XCTAssertTrue(app.staticTexts["Manage access in Health under Profile → Privacy → Apps → Health Analysis."].waitForExistence(timeout: 5))
+        app.buttons["Continue to Analysis"].tap()
 
         let sourceCategories = app.buttons["Apple Health Sources"]
         let restingHeartRate = app.buttons["health-source-category-HKQuantityTypeIdentifierRestingHeartRate"]
@@ -66,15 +73,43 @@ final class HealthAnalysisUITests: XCTestCase {
         search.tap()
         search.typeText("blood glucose")
         app.buttons["health-variable-HKQuantityTypeIdentifierBloodGlucose"].tap()
+        XCTAssertTrue(app.buttons["Previous day"].isSelected)
+        app.buttons["Same day"].tap()
         app.buttons["Analyze"].tap()
         XCTAssertTrue(app.navigationBars["Analysis Result"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Need at least 30 aligned observations with a value for every Input and the Output."].exists)
         capture("Insufficient Analysis", app)
-        if !app.staticTexts["2 measurements ready"].isHittable { app.swipeUp() }
+        for _ in 0..<4 where !app.staticTexts["2 measurements ready"].isHittable { app.swipeUp() }
         XCTAssertTrue(app.staticTexts["2 measurements ready"].isHittable)
         XCTAssertFalse(app.staticTexts["Fixture watch"].exists)
         XCTAssertFalse(app.staticTexts["Fixture phone"].exists)
         capture("Prepared History After Source Switch", app)
+
+        app.buttons["Save"].tap()
+        let save = app.navigationBars["Save Analysis"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        let title = "Blood glucose by Resting heart rate (same day)"
+        XCTAssertEqual(app.textFields["Title"].value as? String, title)
+        save.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["Edit"].waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        app.buttons[title].tap()
+        XCTAssertTrue(app.staticTexts["analysis-issue"].waitForExistence(timeout: 5))
+        let updated = app.descendants(matching: .any)["analysis-last-updated"].firstMatch
+        let previous = updated.value as? String
+        XCTAssertNotNil(previous)
+        app.buttons["Refresh"].tap()
+        let refreshed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let current = updated.value as? String else { return false }
+            return current != previous
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 10), .completed)
+        app.buttons["Edit"].tap()
+        XCTAssertTrue(app.buttons["analysis-inputs"].label.contains("Resting heart rate"))
+        XCTAssertTrue(app.buttons["analysis-output"].label.contains("Blood glucose"))
+        XCTAssertTrue(app.buttons["Same day"].isSelected)
     }
 
     @MainActor
@@ -87,6 +122,7 @@ final class HealthAnalysisUITests: XCTestCase {
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "1"
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_PENDING_READ"] = "1"
         app.launch()
+        app.buttons["Continue to Analysis"].tap()
 
         app.buttons["New Analysis"].tap()
         let analyze = app.buttons["Analyze"]
@@ -162,7 +198,7 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertTrue(effect.waitForExistence(timeout: 20))
         let finished = ContinuousClock.now
         let conclusion = app.staticTexts["analysis-conclusion"]
-        XCTAssertEqual(conclusion.label, "Positive linear association detected")
+        XCTAssertEqual(conclusion.label, "Higher Resting heart rate with higher Caffeine")
         XCTAssertTrue(conclusion.isHittable)
         XCTAssertEqual(effect.label, "0.2 count/min per mg")
         XCTAssertTrue(app.staticTexts["analysis-stale"].exists)
@@ -173,7 +209,9 @@ final class HealthAnalysisUITests: XCTestCase {
         let aligned = app.descendants(matching: .any).matching(identifier: "analysis-observations").firstMatch
         XCTAssertEqual(aligned.value as? String, "100")
         capture("Numeric Analysis Result", app)
-        app.swipeUp()
+        let chart = revealResultChart(in: app)
+        XCTAssertEqual(chart.label, "Observed days and fitted association for Caffeine (mg) and Resting heart rate (count/min)")
+        XCTAssertTrue((chart.value as? String ?? "").contains("0.2 count/min per mg"))
         capture("Observed and Fitted Association", app)
         let runAgain = app.buttons["Run again"]
         if !runAgain.isHittable { app.swipeUp() }
@@ -184,8 +222,14 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertFalse(progressFrame.isEmpty)
         XCTAssertTrue(app.frame.contains(progressFrame))
         capture("Refreshing from Coverage", app)
-        app.swipeDown()
+        XCTAssertTrue(progress.waitForNonExistence(timeout: 15))
+        for _ in 0..<4 {
+            if effect.exists && app.frame.contains(effect.frame) && !effect.frame.isEmpty { break }
+            app.swipeDown()
+        }
         XCTAssertTrue(effect.waitForExistence(timeout: 15))
+        XCTAssertFalse(effect.frame.isEmpty)
+        XCTAssertTrue(app.frame.contains(effect.frame))
         XCTAssertTrue(effect.wait(for: \.label, toEqual: "0.1922 count/min per mg", timeout: 15))
         XCTAssertFalse(app.staticTexts["analysis-stale"].exists)
         capture("Updated Numeric Result", app)
@@ -235,6 +279,7 @@ final class HealthAnalysisUITests: XCTestCase {
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "40000"
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "adjusted"
         app.launch()
+        app.buttons["Continue to Analysis"].tap()
 
         app.buttons["New Analysis"].tap()
         let inputs = app.buttons["analysis-inputs"]
@@ -274,11 +319,16 @@ final class HealthAnalysisUITests: XCTestCase {
         }
         capture("Adjusted Analysis Result", app)
         let estimates = app.staticTexts.matching(identifier: "analysis-effect")
-        for expected in ["-2 count/min per W", "5 count/min per min", "1 count/min per reps"] {
-            let estimate = estimates.matching(NSPredicate(format: "label == %@", expected)).firstMatch
-            if !estimate.isHittable { app.swipeUp() }
-            XCTAssertTrue(estimate.isHittable)
+        let expected: Set<String> = ["-2 count/min per W", "5 count/min per min", "1 count/min per reps"]
+        var visibleEstimates = Set<String>()
+        for page in 0..<4 {
+            for estimate in estimates.allElementsBoundByIndex where estimate.isHittable {
+                visibleEstimates.insert(estimate.label)
+            }
+            if visibleEstimates == expected || page == 3 { break }
+            app.swipeUp(velocity: .slow)
         }
+        XCTAssertEqual(visibleEstimates, expected)
         capture("Adjusted Estimates and Intervals", app)
 
         result.buttons.firstMatch.tap()
@@ -303,6 +353,7 @@ final class HealthAnalysisUITests: XCTestCase {
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "40000"
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "adjusted"
         app.launch()
+        app.buttons["Continue to Analysis"].tap()
 
         app.buttons["New Analysis"].tap()
         let inputs = app.buttons["analysis-inputs"]
@@ -340,6 +391,7 @@ final class HealthAnalysisUITests: XCTestCase {
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "40000"
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "adjusted"
         app.launch()
+        app.buttons["Continue to Analysis"].tap()
 
         app.buttons["New Analysis"].tap()
         let inputs = app.buttons["analysis-inputs"]
@@ -354,7 +406,7 @@ final class HealthAnalysisUITests: XCTestCase {
         let effect = app.staticTexts["analysis-effect"]
         XCTAssertTrue(effect.waitForExistence(timeout: 5))
         XCTAssertEqual(effect.label, "50 percentage points for Yes versus No")
-        XCTAssertEqual(app.staticTexts["analysis-conclusion"].label, "Higher estimated chance of Yes for Rested")
+        XCTAssertEqual(app.staticTexts["analysis-conclusion"].label, "Higher chance of Yes for Rested on Evening walk Yes days versus No days")
         let interval = app.staticTexts.containing(NSPredicate(
             format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Approx. 95% interval", "percentage points"
         )).firstMatch
@@ -374,6 +426,7 @@ final class HealthAnalysisUITests: XCTestCase {
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "80000"
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "categories"
         app.launch()
+        app.buttons["Continue to Analysis"].tap()
 
         app.buttons["New Analysis"].tap()
         let output = app.buttons["analysis-output"]
@@ -383,7 +436,7 @@ final class HealthAnalysisUITests: XCTestCase {
         selectLogVariable("Evening mood", from: output, in: app)
         app.buttons["Analyze"].tap()
 
-        let conclusion = app.staticTexts["Lower chance of Focused for Evening mood for Studio versus Office"]
+        let conclusion = app.staticTexts["Lower chance of Focused for Evening mood with Work location recorded as Studio versus Office"]
         XCTAssertTrue(conclusion.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["-60 percentage points for Studio versus Office"].exists)
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Approx. 95% interval")).firstMatch.exists)
@@ -414,6 +467,7 @@ final class HealthAnalysisUITests: XCTestCase {
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "40000"
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "adjusted"
         app.launch()
+        app.buttons["Continue to Analysis"].tap()
 
         app.buttons["New Analysis"].tap()
         let inputs = app.buttons["analysis-inputs"]
@@ -437,9 +491,7 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertTrue(interval.exists)
         capture("Ordered Rating Result", app)
 
-        let chart = app.descendants(matching: .any).matching(identifier: "analysis-chart").firstMatch
-        for _ in 0..<4 where !chart.isHittable { app.swipeUp() }
-        XCTAssertTrue(chart.isHittable, app.debugDescription)
+        let chart = revealResultChart(in: app)
         XCTAssertEqual(chart.label, "Observed ratings for Daily energy and Daily recovery")
         XCTAssertEqual(chart.value as? String, "Daily energy levels, Low, Steady, and High. Daily recovery levels, Rough, Fair, and Restored.")
         capture("Ordered Rating Chart", app)
@@ -455,6 +507,20 @@ final class HealthAnalysisUITests: XCTestCase {
     }
 
     @MainActor
+    private func revealResultChart(in app: XCUIApplication) -> XCUIElement {
+        let chart = app.descendants(matching: .any).matching(identifier: "analysis-chart").firstMatch
+        for _ in 0..<8 {
+            if chart.exists && chart.isHittable { return chart }
+            let above = chart.exists && !chart.frame.isEmpty && chart.frame.midY < app.frame.midY
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.85 : 0.35))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(chart.isHittable, app.debugDescription)
+        return chart
+    }
+
+    @MainActor
     private func selectLogVariable(_ name: String, from picker: XCUIElement, in app: XCUIApplication) {
         let search = app.searchFields.firstMatch
         picker.tap()
@@ -467,13 +533,146 @@ final class HealthAnalysisUITests: XCTestCase {
         row.tap()
     }
 
+    #if DEBUG
+    @MainActor
+    func testLogSaveOverlapsFullHistoryDiscoveryOnDevice() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("DailyLog.json")
+        let fixture = AnalysisHealthFixture(count: 100_000, hasAlternateSource: false, numeric: true,
+                                            adjusted: false, categories: false, holdsReadForProgress: false)
+        let pulse = HKQuantityTypeIdentifier.restingHeartRate.rawValue
+        let catalog = [ImportedHealthVariable(identifier: pulse, sampleType: pulse, name: "Pulse",
+                                               unit: "count/min", dailySummary: .mean)]
+        var session = HealthAnalysisSession(storeURL: store, healthCatalog: catalog, healthReader: fixture)
+        fixture.seedNumericLog(in: &session)
+        try await session.requestHealthAccess()
+        let caffeine = try XCTUnwrap(session.quantities.first)
+        let snapshot = session
+        var finished = false
+        let discovery = Task {
+            defer { finished = true }
+            return await snapshot.discover()
+        }
+        var edit: Range<ContinuousClock.Instant>?
+        var maximumWakeDelay = Duration.zero
+        while !finished {
+            let wake = ContinuousClock.now + .milliseconds(5)
+            try await Task.sleep(until: wake, clock: .continuous)
+            maximumWakeDelay = max(maximumWakeDelay, wake.duration(to: .now))
+            if edit == nil, await fixture.generationStarted != nil, !finished {
+                let started = ContinuousClock.now
+                session.selectTab(.log)
+                session.editQuantity(caffeine.id, on: session.logDay, text: "12")
+                XCTAssertEqual(session.recordedQuantity(caffeine.id, on: session.logDay), 12)
+                edit = started..<ContinuousClock.now
+            }
+        }
+        let report = await discovery.value
+        let question = AnalysisConfiguration(inputs: [.log(caffeine.id)], output: .health(pulse))
+        let suggestion = try XCTUnwrap(report.suggestions.first { $0.configuration == question })
+        XCTAssertEqual(suggestion.run.result.coverage?.observations, 100)
+        let start = await fixture.generationStarted
+        let end = await fixture.generationFinished
+        let generation = try XCTUnwrap(start)..<XCTUnwrap(end)
+        let interval = try XCTUnwrap(edit)
+        XCTAssertTrue(generation.overlaps(interval))
+        let latency = interval.lowerBound.duration(to: interval.upperBound)
+        XCTAssertLessThan(latency, .seconds(1))
+        XCTAssertEqual(HealthAnalysisSession(storeURL: store).recordedQuantity(caffeine.id, on: session.logDay), 12)
+        print("100000-measurement session fixture: Log select/edit/read during full Health generation \(latency), maximum 5 ms main-actor wake delay \(maximumWakeDelay)")
+    }
+    #endif
+
+    @MainActor
+    func testStopsFullHistorySearchAndOpensItsFirstResult() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "100000"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "older"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_PENDING_READ"] = "1"
+        app.launch()
+        app.buttons["Request Apple Health Access"].tap()
+        app.buttons["Continue to Analysis"].tap()
+        app.buttons["Discover"].tap()
+        let fullSearch = app.buttons["Search Full History"]
+        XCTAssertTrue(fullSearch.waitForExistence(timeout: 20))
+        fullSearch.tap()
+        let result = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Caffeine", "Water")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 20), app.debugDescription)
+        app.buttons["Stop Search"].tap()
+        XCTAssertTrue(app.staticTexts["Search stopped."].exists)
+        result.tap()
+        XCTAssertTrue(app.navigationBars["Analysis Result"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Save"].exists)
+    }
+
+    @MainActor
+    func testDiscoversAndSavesAFullHistorySuggestionWhileLogStaysAvailable() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "100000"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_NUMERIC"] = "1"
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_PENDING_READ"] = "1"
+        app.launch()
+        app.buttons["Request Apple Health Access"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Manage access in Health")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Continue to Analysis"].tap()
+        let discover = app.buttons["Discover"]
+        discover.tap()
+        let resume = app.buttons["resume-fixture-read"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 20))
+        resume.tap()
+        let started = ContinuousClock.now
+        app.tabBars.buttons["Log"].tap()
+        XCTAssertTrue(app.buttons["logDay-0"].waitForExistence(timeout: 5))
+        app.buttons["logDay-1"].tap()
+        XCTAssertTrue(app.buttons["logDay-1"].isSelected)
+        let field = app.textFields["Caffeine (mg)"]
+        field.tap()
+        field.typeText("12")
+        XCTAssertEqual(app.buttons["logDay-1"].value as? String, "Edits saved")
+        app.buttons["logDay-2"].tap()
+        let logLatency = started.duration(to: .now)
+        app.tabBars.buttons["Analysis"].tap()
+        XCTAssertTrue(discover.waitForExistence(timeout: 5))
+        let searchStarted = ContinuousClock.now
+        discover.tap()
+        let title = "Resting heart rate by Caffeine"
+        XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 120))
+        let elapsed = searchStarted.duration(to: .now)
+        print("100000-measurement UI fixture: leaving Discover, navigating Log and editing \(logLatency), separate Discover request through visible suggestion \(elapsed)")
+        let more = app.buttons["Find More Associations"]
+        XCTAssertTrue(more.isHittable)
+        more.tap()
+        XCTAssertTrue(app.buttons[title].isHittable)
+        app.buttons[title].tap()
+        XCTAssertTrue(app.navigationBars["Analysis Result"].waitForExistence(timeout: 5))
+        app.buttons["Save"].tap()
+        XCTAssertEqual(app.textFields["Title"].value as? String, title)
+        app.navigationBars["Save Analysis"].buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["Edit"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons[title].exists)
+    }
+
     @MainActor
     func testAnalysisNavigationAndDailyQuantityLog() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_HISTORY"] = "0"
         app.launch()
+
+        app.buttons["Set Up Custom Tracking"].tap()
+        XCTAssertTrue(app.navigationBars["Log Categories"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        app.buttons["Continue to Analysis"].tap()
 
         let tabs = app.tabBars
         XCTAssertTrue(tabs.buttons["Analysis"].isSelected)
@@ -484,8 +683,8 @@ final class HealthAnalysisUITests: XCTestCase {
 
         app.buttons["New Analysis"].tap()
         XCTAssertTrue(app.navigationBars["New Analysis"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["analysis-inputs"].exists)
-        XCTAssertTrue(app.buttons["analysis-output"].exists)
+        XCTAssertTrue(app.buttons["analysis-inputs"].label.contains("None selected"))
+        XCTAssertTrue(app.buttons["analysis-output"].label.contains("None selected"))
         capture("New Analysis", app)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["Discover"].tap()
@@ -545,17 +744,22 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertEqual(field.placeholderValue, "0")
         XCTAssertEqual(earlier.value as? String, "No saved edits")
         field.tap()
-        field.typeText("12.5.")
-        XCTAssertTrue(app.staticTexts["Enter a valid number."].exists)
+        field.typeText("12.5")
+        let decimalEntered = NSPredicate(format: "value == %@", "12.5")
+        expectation(for: decimalEntered, evaluatedWith: field)
+        waitForExpectations(timeout: 5)
+        field.typeKey(".", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Enter a valid number."].waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "12.5.")
         field.typeText("\n")
         capture("Invalid Entry", app)
         field.tap()
-        let delete = String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5)
-        field.typeText(delete)
+        field.typeKey("a", modifierFlags: .command)
         field.typeText("7.25")
         XCTAssertEqual(field.value as? String, "7.25")
+        XCTAssertTrue(app.staticTexts["Enter a valid number."].waitForNonExistence(timeout: 5))
         field.typeText("\n")
+        XCTAssertEqual(field.value as? String, "7.25")
         XCTAssertEqual(earlier.value as? String, "Edits saved")
         capture("Backdated Log", app)
 
@@ -608,12 +812,12 @@ final class HealthAnalysisUITests: XCTestCase {
         let historicalDefault = app.switches["Apply to Earlier Dates"]
         XCTAssertEqual(historicalDefault.value as? String, "0")
         capture("Default Effective Date", app)
+        historicalDefault.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(historicalDefault.value as? String, "1")
         let editingDefault = app.textFields["Default value"]
         editingDefault.tap()
         editingDefault.typeText(XCUIKeyboardKey.delete.rawValue + "10")
         editingDefault.typeText("\n")
-        historicalDefault.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        XCTAssertEqual(historicalDefault.value as? String, "1")
         capture("Earlier Default Effective Date", app)
         app.buttons["Save"].tap()
         XCTAssertTrue(caffeine.waitForExistence(timeout: 5))
@@ -703,6 +907,7 @@ final class HealthAnalysisUITests: XCTestCase {
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
         app.launch()
+        app.buttons["Continue to Analysis"].tap()
         app.tabBars.buttons["Log"].tap()
         capture("Log Before Tracking", app)
 
@@ -804,6 +1009,7 @@ final class HealthAnalysisUITests: XCTestCase {
         app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
         app.launchEnvironment["TZ"] = "Pacific/Kiritimati"
         app.launch()
+        app.buttons["Continue to Analysis"].tap()
         app.tabBars.buttons["Log"].tap()
 
         let earlier = app.buttons["logDay-1"]

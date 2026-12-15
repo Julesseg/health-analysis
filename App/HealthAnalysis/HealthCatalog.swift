@@ -15,21 +15,21 @@ struct HealthSampleField: Sendable {
     let unit: String?
     let dailySummary: HealthDailySummary
     let readType: HKObjectType?
-    let extract: @Sendable (HKSample) -> [HealthSampleComponent]
+    let extract: @Sendable (HKSample, Int) -> [HealthSampleComponent]
 
     init<Sample: HKSample>(
         _ key: String, _ name: String, _ unit: String?,
         _ dailySummary: HealthDailySummary, readType: HKObjectType? = nil,
-        components: @escaping @Sendable (Sample) -> [HealthSampleComponent]
+        components: @escaping @Sendable (Sample, Int) -> [HealthSampleComponent]
     ) {
         self.key = key
         self.name = name
         self.unit = unit
         self.dailySummary = dailySummary
         self.readType = readType
-        self.extract = { sample in
+        self.extract = { sample, limit in
             guard let sample = sample as? Sample else { return [] }
-            return components(sample)
+            return components(sample, limit)
         }
     }
 
@@ -38,7 +38,7 @@ struct HealthSampleField: Sendable {
         _ dailySummary: HealthDailySummary, readType: HKObjectType? = nil,
         value: @escaping @Sendable (Sample) -> HealthMeasurementValue?
     ) {
-        self.init(key, name, unit, dailySummary, readType: readType) { (sample: Sample) in
+        self.init(key, name, unit, dailySummary, readType: readType) { (sample: Sample, _: Int) in
             value(sample).map { [HealthSampleComponent(value: $0)] } ?? []
         }
     }

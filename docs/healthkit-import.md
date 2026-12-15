@@ -1,6 +1,6 @@
 # On-demand Apple Health import
 
-The Inputs and Output pickers search Apple Health and Log variable names from metadata. Opening a picker, searching, and making selections leave history in HealthKit. Analyze requests read access for the selected Apple Health measurements and reads their record families. Discover has no reader until its own explicit run is implemented. Custom variables and Apple Health measurements have independent identities, including when their names match.
+The Inputs and Output pickers search Apple Health and Log variable names from metadata. Opening a picker, searching, and making selections leave history in HealthKit. Analyze requests read access for the selected Apple Health measurements and reads their record families. Discover uses existing read access for both its recent sample and its full-history check. A category with no readable records can be skipped without opening a record picker. Custom variables and Apple Health measurements have independent identities, including when their names match.
 
 ## SDK inventory
 

@@ -1,7 +1,7 @@
 import Foundation
 
-public struct AnalysisVariable: Identifiable, Hashable, Sendable {
-    public enum ID: Hashable, Sendable {
+public struct AnalysisVariable: Identifiable, Hashable, Codable, Sendable {
+    public enum ID: Hashable, Codable, Sendable {
         case health(String)
         case log(UUID)
 
@@ -14,8 +14,9 @@ public struct AnalysisVariable: Identifiable, Hashable, Sendable {
     public let id: ID
     public let name: String
     public let unit: String?
-    enum Kind: Hashable, Sendable { case numeric, count, yesNo, rating([String]), category([LogOption]) }
+    enum Kind: Hashable, Codable, Sendable { case numeric, count, yesNo, clockTime, rating([String]), category([LogOption]) }
     let kind: Kind
+    public var isClockTime: Bool { kind == .clockTime }
     public var isCount: Bool { kind == .count }
     public var isYesNo: Bool { kind == .yesNo }
     public var ratingLevels: [String]? {
@@ -26,7 +27,7 @@ public struct AnalysisVariable: Identifiable, Hashable, Sendable {
         if case .category(let options) = kind { return options }
         return nil
     }
-    var supportsAnalysis: Bool { unit != nil || isYesNo || ratingLevels != nil || categoryOptions != nil }
+    var supportsAnalysis: Bool { unit != nil || isClockTime || isYesNo || ratingLevels != nil || categoryOptions != nil }
 
     public init(id: ID, name: String, unit: String? = nil, isCount: Bool = false) {
         self.init(id: id, name: name, unit: unit, kind: isCount ? .count : .numeric)

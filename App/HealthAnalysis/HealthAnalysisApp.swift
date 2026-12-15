@@ -7,7 +7,11 @@ struct HealthAnalysisApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView(session: $session)
+            if session.needsFirstUseSetup {
+                FirstUseSetupView(session: $session)
+            } else {
+                ContentView(session: $session)
+            }
         }
     }
 

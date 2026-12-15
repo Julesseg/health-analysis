@@ -111,6 +111,14 @@ struct TypedLog: Codable, Sendable {
     var entries: [LogDay: [UUID: LogValue]] = [:]
     var confirmedDefaults: [LogDay: [UUID: LogValue]] = [:]
 
+    var clockZones: [LogDay: [UUID: String]]?
+
+    mutating func recordClockZone(_ zone: TimeZone?, for id: UUID, on day: LogDay) {
+        if clockZones == nil, zone != nil { clockZones = [:] }
+        clockZones?[day, default: [:]][id] = zone?.identifier
+        if clockZones?[day]?.isEmpty == true { clockZones?[day] = nil }
+    }
+
     func observation(for id: UUID, on day: LogDay) -> LogObservation<LogValue>? {
         if let value = entries[day]?[id] {
             return LogObservation(value: value, origin: .recorded)

@@ -999,6 +999,9 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertEqual(exercised.value as? String, "No")
         XCTAssertEqual(energy.value as? String, "Strong")
         XCTAssertEqual(location.value as? String, "Home")
+
+        app.buttons["Export Daily Log CSV"].tap()
+        XCTAssertTrue(app.buttons["Save to Files"].waitForExistence(timeout: 10), app.debugDescription)
     }
 
     @MainActor

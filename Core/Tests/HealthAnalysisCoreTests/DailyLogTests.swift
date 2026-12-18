@@ -6,6 +6,35 @@ import Testing
     let zone = TimeZone(identifier: "America/Los_Angeles")!
     let locale = Locale(identifier: "en_US")
 
+    @Test func dailyLogCSVIncludesArchivedQuantitiesAndOnlyObservedDays() throws {
+        try withStore { url in
+            let date = try Date("2026-03-02T12:00:00Z", strategy: .iso8601)
+            var session = HealthAnalysisSession(storeURL: url, today: date, timeZone: zone, locale: Locale(identifier: "fr_FR"))
+            let first = session.logDay
+            let last = LogDay(date.addingTimeInterval(3 * 86_400), timeZone: zone)
+            let name = "Café, \"filtre\""
+            let water = try session.createQuantity(name: name, unit: "mL", defaultText: "0", effectiveDay: first)
+            session.confirmDay(last)
+            session.editQuantity(water.id, on: first, text: "1500,25")
+            try session.updateQuantity(water.id, name: name, unit: "mL", startDay: first, endDay: last)
+            let unused = try session.createQuantity(name: "Unused", unit: "g", defaultText: "1", effectiveDay: first)
+            session.confirmDay(LogDay(date.addingTimeInterval(4 * 86_400), timeZone: zone))
+            try session.removeQuantity(unused.id)
+            try session.createQuantity(name: "Assumed", unit: "g", defaultText: "2", effectiveDay: first)
+            let breaks = try session.createLogVariable(name: "Breaks", kind: .count(unit: nil), startDay: first)
+            session.editCount(breaks.id, on: LogDay(date.addingTimeInterval(86_400), timeZone: zone), text: "2")
+
+            let export = try #require(session.dailyLogExport)
+            let expected = #"""
+                name,type,unit,choices,confirmed_default_dates,2026-03-02,2026-03-03,2026-03-05
+                "Café, ""filtre""",quantity,mL,,2026-03-05,1500.25,,0
+                Breaks,count,,,,,2,
+
+                """#
+            #expect(try export.csvData() == Data(expected.utf8))
+        }
+    }
+
     @Test func defaultStartsOnItsEffectiveDayAndDoesNotCreateAnObservation() throws {
         let start = Date(timeIntervalSince1970: 1_710_072_000)
         let previous = LogDay(start.addingTimeInterval(-86_400), timeZone: zone)

@@ -1,5 +1,6 @@
 import HealthAnalysisCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct LogView: View {
     @Binding var session: HealthAnalysisSession
@@ -80,6 +81,13 @@ struct LogView: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if let export = session.dailyLogExport {
+                    ShareLink(item: DailyLogFile(export: export), preview: SharePreview("Daily Log CSV")) {
+                        Label("Export Daily Log CSV", systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Log Categories", systemImage: "list.bullet") {
                     focusedVariable = nil
@@ -164,6 +172,17 @@ struct LogView: View {
                 Label("Day confirmed", systemImage: "checkmark")
             }
         }
+    }
+}
+
+private struct DailyLogFile: Transferable {
+    let export: DailyLogExport
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .commaSeparatedText) { file in
+            try file.export.csvData()
+        }
+        .suggestedFileName("daily-log.csv")
     }
 }
 

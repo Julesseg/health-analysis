@@ -235,14 +235,10 @@ public struct HealthAnalysisSession {
     }
 
     public func observation(for id: UUID, on day: LogDay) -> LogQuantityObservation? {
-        if let value = recordedQuantity(id, on: day) {
-            return LogQuantityObservation(value: value, origin: .recorded)
-        }
-        if let value = log?.confirmedDays?[day]?[id] {
-            return LogQuantityObservation(value: value, origin: .confirmedDefault)
-        }
-        return nil
+        log?.observation(for: id, on: day)
     }
+
+    public var dailyLogExport: DailyLogExport? { log.map(DailyLogExport.init) }
 
     public func hasSavedEdits(on day: LogDay) -> Bool {
         log?.entries[day]?.isEmpty == false || log?.typed?.entries[day]?.isEmpty == false

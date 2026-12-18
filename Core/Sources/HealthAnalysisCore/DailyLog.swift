@@ -14,6 +14,8 @@ public struct LogDay: Codable, Comparable, Hashable, Sendable {
         day = components.day!
     }
 
+    var isoDate: String { String(format: "%04d-%02d-%02d", year, month, day) }
+
     public func date(in timeZone: TimeZone) -> Date {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
@@ -124,6 +126,16 @@ struct DailyLog: Codable, Sendable {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return Self(needsFirstUseSetup: !HealthImportStorage(logURL: url).exists)
         }
+    }
+
+    func observation(for id: UUID, on day: LogDay) -> LogQuantityObservation? {
+        if let value = entries[day]?[id] {
+            return LogQuantityObservation(value: value, origin: .recorded)
+        }
+        if let value = confirmedDays?[day]?[id] {
+            return LogQuantityObservation(value: value, origin: .confirmedDefault)
+        }
+        return nil
     }
 
     func recordedDays(for id: UUID) -> [LogDay] {

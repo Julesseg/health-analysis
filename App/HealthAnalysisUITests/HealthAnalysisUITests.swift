@@ -1001,7 +1001,7 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertEqual(location.value as? String, "Home")
 
         app.buttons["Export Daily Log CSV"].tap()
-        XCTAssertTrue(app.buttons["Save to Files"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.cells["Save to Files"].waitForExistence(timeout: 10), app.debugDescription)
     }
 
     @MainActor

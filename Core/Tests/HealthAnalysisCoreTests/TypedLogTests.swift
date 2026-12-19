@@ -6,6 +6,38 @@ import Testing
     let zone = TimeZone(identifier: "America/Los_Angeles")!
     let today = Date(timeIntervalSince1970: 1_710_072_000)
 
+    @Test func dailyLogCSVPreservesChoicesUnitsAndConfirmedDefaults() throws {
+        try withStore { url in
+            let date = try Date("2026-03-02T12:00:00Z", strategy: .iso8601)
+            var session = HealthAnalysisSession(storeURL: url, today: date, timeZone: zone)
+            let first = session.logDay
+            let coffee = try session.createLogVariable(name: "Coffee", kind: .count(unit: "cups"), defaultValue: .count(0), startDay: first)
+            let walk = try session.createLogVariable(name: "Walk", kind: .yesNo, defaultValue: .yesNo(false), startDay: first)
+            let scale = [LogOption(label: "Low"), LogOption(label: "High")]
+            let energy = try session.createLogVariable(name: "Energy", kind: .rating(scale), startDay: first)
+            let places = [LogOption(label: "Home"), LogOption(label: "Office, HQ")]
+            let place = try session.createLogVariable(name: "Work\nlocation", kind: .category(places), startDay: first)
+            session.confirmDay(LogDay(date.addingTimeInterval(6 * 86_400), timeZone: zone))
+            session.confirmDay(LogDay(date.addingTimeInterval(3 * 86_400), timeZone: zone))
+            session.editTypedValue(coffee.id, on: first, value: .count(0))
+            session.editTypedValue(walk.id, on: first, value: .yesNo(false))
+            session.editTypedValue(energy.id, on: first, value: .option(scale[1].id))
+            session.editTypedValue(place.id, on: first, value: .option(places[1].id))
+
+            let export = try #require(session.dailyLogExport)
+            let expected = #"""
+                name,type,unit,choices,confirmed_default_dates,2026-03-02,2026-03-05,2026-03-08
+                Coffee,count,cups,,2026-03-05 2026-03-08,0,0,0
+                Walk,yes_no,,,2026-03-05 2026-03-08,no,no,no
+                Energy,rating,,"[""Low"",""High""]",,High,,
+                "Work
+                location",category,,"[""Home"",""Office, HQ""]",,"Office, HQ",,
+
+                """#
+            #expect(try export.csvData() == Data(expected.utf8))
+        }
+    }
+
     @Test func backdatedWallClockTimeSurvivesDaylightSavingAndReopeningAfterTravel() throws {
         try withStore { url in
             let springForward = try Date("2024-03-10T12:00:00Z", strategy: .iso8601)
@@ -32,6 +64,9 @@ import Testing
             let confirmed = HealthAnalysisSession(storeURL: url, today: travelInstant, timeZone: tokyo)
             #expect(confirmed.logStatus(on: day) == .confirmed)
             #expect(confirmed.typedObservation(for: caffeine.id, on: day) == LogObservation(value: .time(time), origin: .recorded))
+            let export = try #require(confirmed.dailyLogExport)
+            let csv = try String(decoding: export.csvData(), as: UTF8.self)
+            #expect(csv == "name,type,unit,choices,confirmed_default_dates,2024-03-10\nLast caffeine,time,,,,02:30\n")
         }
     }
 

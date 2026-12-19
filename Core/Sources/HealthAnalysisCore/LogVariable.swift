@@ -50,12 +50,22 @@ public struct LogVariable: Codable, Identifiable, Sendable {
     public let id: UUID
     public let name: String
     public let kind: Kind
-    public let startDay: LogDay
-    let defaultValue: LogValue?
+    public private(set) var startDay: LogDay
+    private(set) var defaultValue: LogValue?
     var defaultChanges: [LogDay: DefaultChange]?
 
     struct DefaultChange: Codable, Sendable {
         let value: LogValue?
+    }
+
+    mutating func extendTracking(to day: LogDay) {
+        guard day < startDay else { return }
+        if let defaultValue {
+            if defaultChanges == nil { defaultChanges = [:] }
+            if defaultChanges?[startDay] == nil { defaultChanges?[startDay] = DefaultChange(value: defaultValue) }
+            self.defaultValue = nil
+        }
+        startDay = day
     }
 
     public var latestDefaultDay: LogDay { defaultChanges?.keys.max() ?? startDay }

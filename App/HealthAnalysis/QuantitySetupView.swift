@@ -128,9 +128,14 @@ struct QuantitySetupView: View {
     private func defaultSettings(for quantity: LogQuantity) -> some View {
         let format = Date.FormatStyle(date: .abbreviated, locale: locale, calendar: calendar, timeZone: .gmt)
         return Section {
-            LabeledContent("Latest default", value: session.latestDefaultText(for: quantity))
-            LabeledContent("Effective date") {
-                Text(quantity.latestDefaultDay.date(in: .gmt), format: format)
+            let latest = session.latestDefaultText(for: quantity)
+            if latest.isEmpty {
+                Text("No default")
+            } else {
+                LabeledContent("Latest default", value: latest)
+                LabeledContent("Effective date") {
+                    Text(quantity.latestDefaultDay.date(in: .gmt), format: format)
+                }
             }
             Toggle("Change Default", isOn: $changesDefault)
             if changesDefault {

@@ -6,6 +6,7 @@ struct LogView: View {
     @Binding var session: HealthAnalysisSession
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
+    @State private var showingImport = false
     @State private var showingCategories = false
     @FocusState private var focusedVariable: UUID?
 
@@ -81,7 +82,11 @@ struct LogView: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItemGroup(placement: .topBarLeading) {
+                Button("Import Daily Log CSV", systemImage: "square.and.arrow.down") {
+                    focusedVariable = nil
+                    showingImport = true
+                }
                 if let export = session.dailyLogExport {
                     ShareLink(item: DailyLogFile(export: export), preview: SharePreview("Daily Log CSV")) {
                         Label("Export Daily Log CSV", systemImage: "square.and.arrow.up")
@@ -94,6 +99,9 @@ struct LogView: View {
                     showingCategories = true
                 }
             }
+        }
+        .sheet(isPresented: $showingImport) {
+            DailyLogImportView(session: $session)
         }
         .sheet(isPresented: $showingCategories) {
             LogCategoriesView(session: $session, selectedDay: day)

@@ -901,6 +901,49 @@ final class HealthAnalysisUITests: XCTestCase {
     }
 
     @MainActor
+    func testDailyLogCSVPreviewCancelImportAndReopen() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEALTH_ANALYSIS_UI_TEST_CSV"] = """
+            name,type,unit,2026-03-08
+            Still water,quantity,mL,1500
+            Coffee,count,cups,0
+            Walk,yes_no,,no
+            """
+        app.launch()
+        app.buttons["Continue to Analysis"].tap()
+        app.tabBars.buttons["Log"].tap()
+
+        func chooseCSV() {
+            app.buttons["Import Daily Log CSV"].tap()
+            app.buttons["Choose CSV File"].tap()
+        }
+        chooseCSV()
+        XCTAssertTrue(app.staticTexts["Coffee"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["No tracking variables configured."].waitForExistence(timeout: 5))
+        chooseCSV()
+        XCTAssertTrue(app.staticTexts["Still water"].waitForExistence(timeout: 5))
+        app.buttons["Import"].tap()
+        XCTAssertTrue(app.textFields["Still water (mL)"].waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        app.buttons["New Analysis"].tap()
+        selectLogVariable("Coffee", from: app.buttons["analysis-inputs"], in: app)
+        app.navigationBars.buttons["Close"].tap()
+        app.navigationBars.buttons["Done"].tap()
+        selectLogVariable("Still water", from: app.buttons["analysis-output"], in: app)
+        XCTAssertTrue(app.buttons["Analyze"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Analyze"].isEnabled)
+        app.tabBars.buttons["Log"].tap()
+        chooseCSV()
+        XCTAssertTrue(app.staticTexts["No changes to import."].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testTypedDailyLogControlsAndBackdatedValues() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

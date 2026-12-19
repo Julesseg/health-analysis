@@ -31,7 +31,7 @@ public struct LogQuantity: Codable, Identifiable, Sendable {
     public let id: UUID
     public internal(set) var name: String
     public internal(set) var unit: String
-    let defaultValue: Decimal
+    let defaultValue: Decimal?
     let effectiveDay: LogDay
     var trackingStart: LogDay?
     public internal(set) var endDay: LogDay?
@@ -44,16 +44,16 @@ public struct LogQuantity: Codable, Identifiable, Sendable {
     }
 
     public var latestDefaultDay: LogDay {
-        defaultChanges?.keys.max().map { max($0, effectiveDay) } ?? effectiveDay
+        defaultChanges?.keys.max().map { defaultValue == nil ? $0 : max($0, effectiveDay) } ?? effectiveDay
     }
 
-    var latestDefaultValue: Decimal {
+    var latestDefaultValue: Decimal? {
         applicableDefault(on: latestDefaultDay) ?? defaultValue
     }
 
     func applicableDefault(on day: LogDay) -> Decimal? {
         let latest = defaultChanges?.keys.filter { $0 <= day }.max()
-        if let latest, latest >= effectiveDay || day < effectiveDay {
+        if let latest, defaultValue == nil || latest >= effectiveDay || day < effectiveDay {
             return defaultChanges?[latest]
         }
         return day >= effectiveDay ? defaultValue : nil
@@ -111,12 +111,14 @@ struct DailyLog: Codable, Sendable {
     var quantities: [LogQuantity] = []
     var entries: [LogDay: [UUID: Decimal]] = [:]
     var confirmedDays: [LogDay: [UUID: Decimal]]?
+    var reviewedDays: Set<LogDay>? = []
     var typed: TypedLog?
     var analysisRevisions: [UUID: UUID]?
 
     static func open(at url: URL) throws -> Self {
         do {
             var log = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+            if log.reviewedDays == nil { log.reviewedDays = Set((log.confirmedDays ?? [:]).keys) }
             for index in log.quantities.indices where log.quantities[index].trackingStart == nil {
                 let quantity = log.quantities[index]
                 let firstEntry = log.recordedDays(for: quantity.id).min() ?? quantity.effectiveDay

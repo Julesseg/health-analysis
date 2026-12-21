@@ -46,6 +46,7 @@ public struct HealthAnalysisSession {
     private let storeURL: URL
     private let quantityFormat: QuantityNumberFormat
     private var log: DailyLog?
+    private var logRevision = UUID()
     private var drafts: [FieldKey: Draft] = [:]
     private var failedDayConfirmations: Set<LogDay> = []
     public var isLogAvailable: Bool { log != nil }
@@ -163,7 +164,7 @@ public struct HealthAnalysisSession {
     }
 
     public func latestDefaultText(for quantity: LogQuantity) -> String {
-        quantityFormat.format(quantity.latestDefaultValue)
+        quantity.latestDefaultValue.map(quantityFormat.format) ?? ""
     }
 
     private func quantityLabels(name: String, unit: String) throws(QuantitySettingsError) -> (String, String) {
@@ -240,13 +241,28 @@ public struct HealthAnalysisSession {
 
     public var dailyLogExport: DailyLogExport? { log.map(DailyLogExport.init) }
 
+    public var previewDailyLogImport: @Sendable (Data) throws -> DailyLogImport {
+        { [log, logRevision] data in
+            guard let log else { throw CocoaError(.fileReadUnknown) }
+            return try DailyLogImport(data, log: log, revision: logRevision)
+        }
+    }
+
+    public mutating func importDailyLog(_ preview: DailyLogImport) throws {
+        guard preview.revision == logRevision else { throw LogCSVError("The Log changed. Choose the file again to refresh the preview.") }
+        guard !preview.changed.isEmpty else { return }
+        try persist(preview.log, changed: Array(preview.changed.keys))
+        drafts = drafts.filter { preview.changed[$0.key.variableID]?.contains($0.key.day) != true }
+    }
+
     public func hasSavedEdits(on day: LogDay) -> Bool {
         log?.entries[day]?.isEmpty == false || log?.typed?.entries[day]?.isEmpty == false
     }
 
     public func logStatus(on day: LogDay) -> LogDayStatus {
-        if log?.confirmedDays?[day] != nil { return .confirmed }
-        return hasSavedEdits(on: day) ? .editsSaved : .unmarked
+        if log?.reviewedDays?.contains(day) == true { return .confirmed }
+        let hasDefaults = log?.confirmedDays?[day]?.isEmpty == false || log?.typed?.confirmedDefaults[day]?.isEmpty == false
+        return hasSavedEdits(on: day) || hasDefaults ? .editsSaved : .unmarked
     }
 
     public func dayConfirmation(on day: LogDay) -> LogDayConfirmation? {
@@ -262,6 +278,7 @@ public struct HealthAnalysisSession {
         var reviews = updated.confirmedDays ?? [:]
         reviews[day, default: [:]].merge(review.assumedValues) { existing, _ in existing }
         updated.confirmedDays = reviews
+        updated.reviewedDays?.insert(day)
         if !review.typedDefaults.isEmpty {
             for (id, value) in review.typedDefaults where value.localTime != nil {
                 updated.typed?.recordClockZone(eventTimeZone ?? currentEventZone(on: day), for: id, on: day)
@@ -304,6 +321,7 @@ public struct HealthAnalysisSession {
         for id in changed { updated.analysisRevisions?[id] = UUID() }
         try updated.save(to: storeURL)
         log = updated
+        logRevision = UUID()
         savedStore.interruptRefreshes(using: changed)
         failedDayConfirmations = failedDayConfirmations.filter { pendingDayReview(on: $0) != nil }
     }

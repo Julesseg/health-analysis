@@ -35,13 +35,7 @@ public struct DailyLogExport: Sendable {
                    observation: { log.observation(for: quantity.id, on: $0) }, format: { $0.description })
         }
         for variable in typed.variables {
-            let (type, unit) = switch variable.kind {
-            case .count(let unit): ("count", unit ?? "")
-            case .yesNo: ("yes_no", "")
-            case .rating: ("rating", "")
-            case .category: ("category", "")
-            case .time: ("time", "")
-            }
+            let (type, unit) = variable.kind.csvDefinition
             let options = variable.kind.options
             let choices = options.isEmpty ? "" : try String(decoding: JSONEncoder().encode(options.map(\.label)), as: UTF8.self)
             try append(name: variable.name, type: type, unit: unit, choices: choices,
@@ -64,5 +58,17 @@ public struct DailyLogExport: Sendable {
             guard field.rangeOfCharacter(from: CharacterSet(charactersIn: ",\"\r\n")) != nil else { return field }
             return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }.joined(separator: ",") + "\n"
+    }
+}
+
+extension LogVariable.Kind {
+    var csvDefinition: (type: String, unit: String) {
+        switch self {
+        case .count(let unit): ("count", unit ?? "")
+        case .yesNo: ("yes_no", "")
+        case .rating: ("rating", "")
+        case .category: ("category", "")
+        case .time: ("time", "")
+        }
     }
 }

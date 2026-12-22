@@ -6,6 +6,20 @@ import Testing
     let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
     var url: URL { directory.appending(path: "DailyLog.json") }
 
+    @Test func emptyLogPromptIncludesAnImportableFictionalExample() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = HealthAnalysisSession(storeURL: url)
+        let prompt = try #require(session.dailyLogExport).importPrompt()
+        #expect(prompt.contains("HH:mm"))
+        #expect(prompt.contains("ask me to clarify"))
+        let example = try #require(prompt.components(separatedBy: "\n\n").first {
+            $0.hasPrefix("name,type,unit,choices,confirmed_default_dates,")
+        })
+        let preview = try session.previewDailyLogImport(Data(example.utf8))
+        #expect(preview.newNames == ["Coffee", "Water", "Exercise", "Migraine severity", "Last coffee"])
+        #expect(preview.additions == 10)
+    }
+
     @Test @MainActor func mixedImportRoundTripsLocalDaysAndFeedsAnalysis() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let csv = #"""
@@ -21,6 +35,7 @@ import Testing
         let data = Data(("\u{feff}" + csv.replacingOccurrences(of: "\n", with: "\r\n")).utf8)
         var session = HealthAnalysisSession(storeURL: url, timeZone: TimeZone(identifier: "America/Los_Angeles")!,
                                             locale: Locale(identifier: "fr_FR"))
+        let emptyPrompt = try #require(session.dailyLogExport).importPrompt()
         let preview = try session.previewDailyLogImport(data)
         #expect(preview.newNames == ["Water", "Café, \"filtre\"", "Exercise", "Mood", "Place", "Last coffee"])
         #expect(preview.additions == 13)
@@ -28,6 +43,19 @@ import Testing
         #expect(session.customAnalysisVariables.isEmpty)
         #expect(HealthAnalysisSession(storeURL: url).customAnalysisVariables.isEmpty)
         try session.importDailyLog(preview)
+
+        try session.createLogVariable(name: "Breaks", kind: .count(unit: nil), startDay: session.logDay)
+        let definitions = #"""
+            Water,quantity,mL,
+            "Café, ""filtre""",count,cups,
+            Exercise,yes_no,,
+            Mood,rating,,"[""Poor"",""OK"",""Good""]"
+            Place,category,,"[""Work"",""Home, office""]"
+            Last coffee,time,,
+            Breaks,count,,
+
+            """#
+        #expect(try session.dailyLogExport?.importPrompt() == emptyPrompt + definitions)
 
         var reopened = HealthAnalysisSession(storeURL: url, timeZone: TimeZone(identifier: "Asia/Tokyo")!)
         let water = try #require(reopened.quantities.first)

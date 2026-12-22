@@ -1,11 +1,13 @@
 import HealthAnalysisCore
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct DailyLogImportView: View {
     @Binding var session: HealthAnalysisSession
     @Environment(\.dismiss) private var dismiss
     @State private var choosing = false
+    @State private var copied = false
     @State private var loading = false
     @State private var preview: DailyLogImport?
     @State private var errorMessage: String?
@@ -13,6 +15,20 @@ struct DailyLogImportView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let export = session.dailyLogExport {
+                    Section {
+                        Button(copied ? "Prompt Copied" : "Copy Prompt", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                            do {
+                                UIPasteboard.general.string = try export.importPrompt()
+                                copied = true
+                            } catch {
+                                errorMessage = "Couldn’t copy the prompt. " + error.localizedDescription
+                            }
+                        }
+                    } footer: {
+                        Text("Paste the prompt into an AI assistant with your source data to create a CSV. The prompt includes variable definitions and a fictional example. It excludes your logged observations.")
+                    }
+                }
                 Section {
                     Button("Choose CSV File", systemImage: "doc") {
                         #if DEBUG

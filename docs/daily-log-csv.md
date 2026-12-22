@@ -21,7 +21,7 @@ Put the variable definition and optional annotations before the date columns. A 
 | --- | --- |
 | `name` | Required. Match custom variables by name, ignoring case and surrounding spaces. |
 | `type` | Required for new variables. Use one of the six types below. |
-| `unit` | Unit for a quantity, required when creating it. |
+| `unit` | Required for a new quantity. Optional for a count. |
 | `choices` | For a new rating or category, supply a JSON array of distinct, nonempty text labels. The array defines the scale from lowest to highest for ratings. |
 | `confirmed_default_dates` | Optional space-separated dates whose values came from confirmed defaults. |
 

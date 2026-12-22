@@ -939,7 +939,10 @@ final class HealthAnalysisUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Analyze"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Analyze"].isEnabled)
         app.tabBars.buttons["Log"].tap()
-        chooseCSV()
+        app.buttons["Import Daily Log CSV"].tap()
+        app.buttons["Copy Prompt"].tap()
+        XCTAssertTrue(app.buttons["Prompt Copied"].waitForExistence(timeout: 5))
+        app.buttons["Choose CSV File"].tap()
         XCTAssertTrue(app.staticTexts["No changes to import."].waitForExistence(timeout: 5))
     }
 

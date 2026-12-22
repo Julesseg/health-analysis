@@ -1,0 +1,32 @@
+[
+  {
+    "pr": 53,
+    "title": "feat: add the seven-bar heart app icon",
+    "sha": "1368e7b",
+    "time": "2026-12-22T22:05:46.188Z"
+  },
+  {
+    "pr": 52,
+    "title": "feat: copy the Daily Log CSV formatting prompt",
+    "sha": "715c1d5",
+    "time": "2026-12-22T00:23:33.750Z"
+  },
+  {
+    "pr": 51,
+    "title": "feat: import daily log history from CSV",
+    "sha": "c828fdf",
+    "time": "2026-12-19T14:09:46.808Z"
+  },
+  {
+    "pr": 50,
+    "title": "feat: export daily log history as CSV",
+    "sha": "4fe5c15",
+    "time": "2026-12-18T23:47:11.410Z"
+  },
+  {
+    "pr": 49,
+    "title": "feat: complete on-demand personal health analysis",
+    "sha": "88e9b00",
+    "time": "2026-12-10T19:25:32.112Z"
+  }
+]

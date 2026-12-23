@@ -1,0 +1,11 @@
+{
+  "fill": { "automatic-gradient": "extended-srgb:0.99,0.115,0.275,1" },
+  "groups": [{
+    "layers": [{
+      "fill": { "automatic-gradient": "extended-srgb:1,1,1,1" },
+      "image-name": "Heart.svg",
+      "name": "Heart"
+    }]
+  }],
+  "supported-platforms": { "squares": ["iOS"] }
+}
